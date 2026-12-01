@@ -1,0 +1,75 @@
+/* BRNV design tokens. All colours go through these variables so a light theme
+   can be added later by overriding them under [data-theme="light"]. */
+:root {
+  --bg-0: #0c1018;          /* main background */
+  --bg-1: #141c29;          /* secondary background / panels */
+  --bg-2: #1b2635;          /* elevated surfaces, inputs */
+  --bg-3: #223044;          /* hover on elevated */
+  --border: #293547;
+  --border-strong: #35445a;
+
+  --text-1: #f2f5fa;
+  --text-2: #9baabc;
+  --text-3: #7a899c;        /* tertiary, still >= 4.5:1 on bg-0 */
+
+  --accent: #4b9dff;
+  --accent-hover: #70b8ff;
+  --accent-soft: rgba(75, 157, 255, 0.14);
+  --accent-glow: 0 0 0 1px rgba(75, 157, 255, 0.45), 0 4px 18px rgba(75, 157, 255, 0.22);
+  --on-accent: #06101f;
+
+  --wave-blue: #59b8ec;
+  --wave-purple: #9b82d7;
+  --success: #49c69c;
+  --success-soft: rgba(73, 198, 156, 0.14);
+  --error: #f07878;
+  --error-soft: rgba(240, 120, 120, 0.14);
+  --warning: #e3a857;
+
+  --focus-ring: 0 0 0 2px var(--bg-0), 0 0 0 4px var(--accent-hover);
+
+  /* 8 px spacing system (4 px half-step for tight UI) */
+  --s-half: 4px;
+  --s-1: 8px;
+  --s-2: 16px;
+  --s-3: 24px;
+  --s-4: 32px;
+  --s-5: 40px;
+  --s-6: 48px;
+
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 8px;
+
+  --control-h: 32px;
+  --control-h-lg: 40px;
+
+  --font: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --fs-h1: 20px;
+  --fs-h2: 14px;
+  --fs-body: 13px;
+  --fs-small: 12px;
+  --fs-tiny: 11px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 220ms;
+
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+    --dur-slow: 0ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+  }
+}

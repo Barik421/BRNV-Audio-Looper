@@ -1,0 +1,75 @@
+# BRNV Audio Looper
+
+Desktop app for Windows 11 that turns a few audio tracks into one long, seamless
+mix (15 minutes to 10 hours) with equal-power crossfades. It works fully offline,
+with no accounts and no servers.
+
+**Stack:** Tauri 2 · Rust · React 19 · TypeScript · Vite · FFmpeg/FFprobe (LGPL v3 sidecars)
+
+## Features (v0.1, all free)
+
+- Import MP3, WAV, FLAC, M4A and OGG with drag-and-drop or a native dialog. Reorder by dragging the handle, or with the arrow keys.
+- Three playback modes:
+  - **Sequential Loop:** plays the tracks in library order.
+  - **Random Shuffle:** independent random picks.
+  - **Smart Shuffle** (default): plays every track once per round and never repeats a track back-to-back, including between rounds.
+- Crossfade from 0 to 30 s, including the loop from the last track back to the first. The crossfade is limited to half of the shortest track.
+- Target duration of 15, 30, 60, 90, 120 or 180 min, or a custom value from 1 to 600 min. Optional final fade-out.
+- Timeline arrangement with a ruler, the real crossfade gain curves drawn over the waveforms, zoom (Ctrl + scroll) and horizontal scrolling.
+- Track preview, and transition preview rendered by **the same engine as the export**.
+- Export to MP3 (128–320 kbps) or WAV (16/24-bit, RF64 above 4 GB) at 44.1 or 48 kHz. Progress, elapsed time and cancellation are real.
+
+## How it works
+
+```
+React UI ──invoke──▶ Rust commands ──spawn──▶ ffprobe   (metadata)
+                                   ──spawn──▶ ffmpeg    (decode each segment → f32 PCM pipe)
+                     Rust mixer (equal-power crossfade, fades, clamp)
+                                   ──pipe───▶ ffmpeg    (encode MP3/WAV)
+```
+
+- `src/lib/arrangement.ts` builds the play order and timeline. The order is reproducible from a seed, and Reshuffle generates a new seed. The exact segment list is sent to Rust, so the export always matches what is shown.
+- `src-tauri/src/mixer.rs` is a streaming mixer. Memory use is bounded by the crossfade length, whatever the mix duration. Progress is the number of frames actually written to the encoder.
+- `src-tauri/src/jobs.rs` handles exports and previews. The output goes to `name.mp3.part` and is renamed only after it completes. On cancellation or error the partial file is deleted.
+- `src/lib/entitlements.ts` is the single place for feature limits. Everything is free today; a future paid tier changes only this file.
+
+## Development
+
+Requirements: Node 20+, Rust (stable) and WebView2. Windows 11 already includes WebView2.
+
+```powershell
+npm install
+npm run fetch-ffmpeg     # downloads the FFmpeg 8.1 LGPL v3 build (BtbN) into src-tauri/binaries
+npm run tauri dev
+```
+
+On this machine the toolchain is on drive D (Rust GNU + MinGW), because drive C
+has no free space. Before building, run:
+
+```powershell
+. .\scripts\dev-env.ps1
+```
+
+Once drive C has space, you can install the MSVC Build Tools and switch with
+`rustup default stable-x86_64-pc-windows-msvc`. The code does not change.
+
+### Tests
+
+```powershell
+npm test                          # arrangement logic (vitest)
+cd src-tauri; cargo test --lib    # mixer, crossfade, cancellation, file names
+```
+
+### Release build
+
+```powershell
+npm run tauri build               # NSIS installer in src-tauri/target/release/bundle
+```
+
+## License compliance (FFmpeg)
+
+The app uses the LGPL v3 build of FFmpeg (`--enable-version3`, no GPL or non-free components). It ships as
+separate, unmodified `ffmpeg.exe` / `ffprobe.exe` sidecars and is started as an
+external process. The license texts and the source link are installed in the
+`licenses/` folder and can be opened from **Settings → Open License Files**.
+See `src-tauri/licenses/THIRD_PARTY_NOTICES.txt`.

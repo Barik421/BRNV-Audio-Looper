@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.cache/
+*.log
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/*.exe
+.vscode/*
+!.vscode/extensions.json
+.DS_Store

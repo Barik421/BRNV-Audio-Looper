@@ -1,0 +1,157 @@
+.library { min-height: 0; }
+
+.track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--s-1) var(--s-1);
+  overflow-x: hidden;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.track {
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: 20px 3px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-1);
+  height: 64px;
+  padding: 0 4px 0 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  cursor: default;
+  transition:
+    transform var(--dur) var(--ease),
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur) var(--ease);
+  animation: track-in var(--dur-slow) var(--ease);
+}
+@keyframes track-in {
+  from { opacity: 0; transform: translateY(4px); }
+}
+.track:hover { background: var(--bg-2); }
+.track.is-selected {
+  border-color: color-mix(in srgb, var(--track) 55%, transparent);
+  background: color-mix(in srgb, var(--track) 9%, var(--bg-1));
+}
+.track.is-lifted {
+  z-index: 2;
+  background: var(--bg-3);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-pop);
+  transition: background var(--dur-fast), box-shadow var(--dur);
+}
+.track-list.is-dragging .track:not(.is-lifted) { pointer-events: none; }
+
+.track__handle {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  cursor: grab;
+  touch-action: none;
+}
+.track__handle:hover { color: var(--text-1); background: var(--bg-3); }
+.track.is-lifted .track__handle { cursor: grabbing; color: var(--text-1); }
+
+.track__swatch {
+  width: 3px;
+  height: 40px;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.track__body { display: grid; min-width: 0; gap: 2px; }
+.track__name {
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.track__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--fs-tiny);
+}
+.track__badge {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 15px;
+}
+.mini-wave { display: block; width: 100%; height: 16px; margin-top: 2px; }
+
+.track__actions { display: flex; gap: 2px; }
+.track__remove:hover:not(:disabled) { color: var(--error) !important; }
+.track.is-loading .track__name { color: var(--text-2); }
+
+/* ---------- Empty state / drop zone ---------- */
+.dropzone {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+  min-height: 260px;
+  margin: 0 var(--s-2) var(--s-2);
+  padding: var(--s-4) var(--s-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  text-align: center;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.dropzone.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.dropzone__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-2);
+  color: var(--wave-blue);
+  transition: transform var(--dur-slow) var(--ease);
+}
+.dropzone.is-active .dropzone__icon { transform: translateY(-3px); }
+.dropzone__title { margin: 0; color: var(--text-1); font-size: 14px; font-weight: 600; }
+.dropzone__text { max-width: 260px; margin: 0 0 var(--s-1); color: var(--text-2); font-size: var(--fs-small); line-height: 1.5; }
+.dropzone__formats { margin: var(--s-1) 0 0; color: var(--text-3); font-size: var(--fs-tiny); letter-spacing: 0.04em; }
+
+.drop-hint {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+  height: 36px;
+  margin: 0 var(--s-1) var(--s-1);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--text-3);
+  font-size: var(--fs-tiny);
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.drop-hint.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-hover); }

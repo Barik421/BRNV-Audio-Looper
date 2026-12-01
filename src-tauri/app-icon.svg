@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1B2635"/>
+      <stop offset="1" stop-color="#0C1018"/>
+    </linearGradient>
+    <linearGradient id="loop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#70B8FF"/>
+      <stop offset="0.55" stop-color="#4B9DFF"/>
+      <stop offset="1" stop-color="#9B82D7"/>
+    </linearGradient>
+  </defs>
+  <rect x="48" y="48" width="928" height="928" rx="208" fill="url(#bg)"/>
+  <rect x="48.5" y="48.5" width="927" height="927" rx="207.5" fill="none" stroke="#293547" stroke-width="3"/>
+  <!-- Continuous loop: an almost-closed ring whose end tucks under its start -->
+  <path d="M 512 214 A 298 298 0 1 1 262 349" fill="none" stroke="url(#loop)" stroke-width="76" stroke-linecap="round"/>
+  <path d="M 214 300 L 300 262 L 300 392 Z" fill="#70B8FF" transform="rotate(-12 262 349)"/>
+  <!-- Waveform inside the loop -->
+  <g fill="#F2F5FA" stroke="none">
+    <rect x="346" y="452" width="44" height="120" rx="22"/>
+    <rect x="420" y="384" width="44" height="256" rx="22"/>
+    <rect x="494" y="328" width="44" height="368" rx="22"/>
+    <rect x="568" y="408" width="44" height="208" rx="22"/>
+    <rect x="642" y="464" width="44" height="96" rx="22"/>
+  </g>
+</svg>

@@ -1,0 +1,41 @@
+BRNV Audio Looper — Third-party notices
+=======================================
+
+FFmpeg / FFprobe
+----------------
+This application ships the programs ffmpeg.exe and ffprobe.exe from the
+FFmpeg project (https://ffmpeg.org). They are separate, unmodified executables
+that BRNV Audio Looper starts as external processes; FFmpeg code is not linked
+into the BRNV Audio Looper executable.
+
+Build:   FFmpeg 8.1, "win64-lgpl" static build by BtbN
+         https://github.com/BtbN/FFmpeg-Builds
+License: GNU Lesser General Public License, version 3 or later (LGPL-3.0+);
+         the build is configured with --enable-version3.
+         The build contains only LGPL-compatible components (no GPL or
+         non-free parts). It includes LAME (LGPL) for MP3 encoding.
+         The full license text is in FFMPEG_LICENSE.txt next to this file.
+
+Source code: The complete corresponding source for this FFmpeg build is
+available from https://github.com/BtbN/FFmpeg-Builds (build scripts and
+pinned component versions) and https://ffmpeg.org/download.html (FFmpeg
+source). On request, BRNV will provide a copy of the corresponding source
+code for at least three years from the date of distribution.
+
+You may replace ffmpeg.exe and ffprobe.exe in the installation folder with
+your own compatible LGPL builds of FFmpeg.
+
+FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
+
+Inter typeface
+--------------
+Inter by Rasmus Andersson — SIL Open Font License 1.1.
+https://github.com/rsms/inter
+
+Lucide icons
+------------
+Lucide — ISC License. https://lucide.dev
+
+Tauri, React
+------------
+Tauri (MIT / Apache-2.0), React (MIT).

@@ -1,0 +1,62 @@
+.export-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 72px;
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--border);
+  background: var(--bg-1);
+  transition: background var(--dur) var(--ease);
+}
+.export-bar--completed { background: linear-gradient(0deg, var(--success-soft), var(--success-soft)), var(--bg-1); }
+.export-bar--failed { background: linear-gradient(0deg, var(--error-soft), var(--error-soft)), var(--bg-1); }
+
+.export-bar__status { display: flex; flex: 1; align-items: center; gap: var(--s-2); min-width: 0; animation: bar-in var(--dur-slow) var(--ease); }
+.export-bar__status--progress { flex-direction: column; align-items: stretch; gap: 6px; max-width: 720px; }
+@keyframes bar-in { from { opacity: 0; transform: translateY(3px); } }
+
+.export-bar__icon { flex: none; }
+.export-bar__icon.is-success { color: var(--success); }
+.export-bar__icon.is-error { color: var(--error); }
+.export-bar__icon.is-muted { color: var(--text-2); }
+
+.export-bar__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.export-bar__title { color: var(--text-1); font-size: 14px; font-weight: 600; }
+.export-bar__summary { overflow: hidden; color: var(--text-1); font-size: var(--fs-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.export-bar__blocker { color: var(--warning); font-size: var(--fs-small); }
+.export-bar__sub {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.export-bar__sub--wrap { white-space: normal; line-height: 1.4; }
+.export-bar__file { min-width: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; }
+
+.export-bar__progress-head { display: flex; align-items: baseline; justify-content: space-between; }
+.export-bar__pct { color: var(--text-1); font-size: 14px; font-weight: 600; }
+
+.progress {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--bg-0);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.progress__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-hover));
+  transform-origin: left center;
+  transition: transform 160ms linear;
+}
+
+.export-bar__actions { display: flex; flex: none; align-items: center; gap: var(--s-1); }
+.export-bar__cta { min-width: 168px; }
