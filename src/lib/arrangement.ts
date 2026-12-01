@@ -1,4 +1,4 @@
-import type { Arrangement, ArrangementItem, MixSpec, PlaybackMode, ReadyTrack, Transition } from "./types";
+import type { Arrangement, ArrangementItem, MixSpec, PlaybackMode, ReadyTrack, Segment, Transition } from "./types";
 
 /** Hard cap so tiny tracks + long mixes can never freeze the UI. */
 export const MAX_ITEMS = 20_000;
@@ -61,20 +61,33 @@ export function maxCrossfadeFor(tracks: ReadyTrack[]): number {
   return Math.max(0, Math.min(MAX_CROSSFADE, Math.floor(shortest / 2)));
 }
 
+/**
+ * Builds the timeline. With `customOrder` (a list of track ids edited by the
+ * user) that order is used and repeated as needed to fill the duration;
+ * otherwise the playback mode decides the order.
+ */
 export function buildArrangement(
   tracks: ReadyTrack[],
   mode: PlaybackMode,
   seed: number,
   crossfade: number,
   targetSeconds: number,
+  customOrder?: string[] | null,
 ): Arrangement {
   const xf = Math.max(0, Math.min(crossfade, maxCrossfadeFor(tracks)));
   const items: ArrangementItem[] = [];
   const transitions: Transition[] = [];
+  const byId = new Map(tracks.map((t, i) => [t.id, i]));
+  const order = customOrder?.filter((id) => byId.has(id)) ?? [];
   if (tracks.length === 0 || targetSeconds <= 0) {
     return { items, transitions, totalDuration: Math.max(0, targetSeconds), crossfade: xf };
   }
-  const gen = orderGenerator(tracks.length, mode, seed);
+  const gen: Iterator<number> =
+    order.length > 0
+      ? (function* () {
+          for (let i = 0; ; i++) yield byId.get(order[i % order.length])!;
+        })()
+      : orderGenerator(tracks.length, mode, seed);
   let t = 0;
   while (items.length < MAX_ITEMS) {
     const track = tracks[gen.next().value as number];
@@ -105,6 +118,54 @@ export function mixSpecFor(
     sampleRate: opts.sampleRate,
   };
 }
+
+/**
+ * A span [from, to) of the mix as its own render job (player chunks and
+ * "export selected range"). Output is sample-identical to that span of the
+ * full mix: if `from` falls inside a crossfade, rendering starts at the
+ * outgoing track early enough to rebuild the whole overlap, and the lead-in is
+ * skipped. Master fades stay anchored to the full mix.
+ */
+export function rangeSpec(
+  arrangement: Arrangement,
+  tracksById: Map<string, ReadyTrack>,
+  from: number,
+  to: number,
+  opts: { fadeOut: number; sampleRate: number },
+): MixSpec {
+  const { items, crossfade: xf, totalDuration } = arrangement;
+  from = Math.max(0, Math.min(from, totalDuration));
+  to = Math.max(from, Math.min(to, totalDuration));
+  // Last item that has started at `from`.
+  let j = 0;
+  while (j + 1 < items.length && items[j + 1].start <= from) j++;
+  // Inside the overlap with the previous item? Start from the outgoing one.
+  if (j > 0 && from < items[j - 1].end) j--;
+  const it = items[j];
+  const hasNext = j + 1 < items.length;
+  let segStart = from - it.start;
+  // The mixer holds back `xf` seconds as the tail of each segment; make sure
+  // the whole tail is rendered so the next crossfade is exact.
+  if (hasNext && it.duration - segStart < xf) segStart = Math.max(0, it.duration - xf);
+  const skip = from - it.start - segStart;
+  const segments: Segment[] = [{ path: tracksById.get(it.trackId)!.path, start: round6(segStart) }];
+  for (let k = j + 1; k < items.length && items[k].start < to; k++) {
+    segments.push({ path: tracksById.get(items[k].trackId)!.path });
+  }
+  return {
+    segments,
+    crossfade: xf,
+    totalDuration: round6(to - from),
+    fadeIn: 0,
+    fadeOut: Math.min(opts.fadeOut, totalDuration / 2),
+    sampleRate: opts.sampleRate,
+    skip: round6(skip),
+    timelineOffset: round6(from),
+    timelineTotal: totalDuration,
+  };
+}
+
+const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
 
 export const PREVIEW_LEAD = 6;
 export const PREVIEW_TAIL = 6;

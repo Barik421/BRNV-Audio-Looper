@@ -1,6 +1,6 @@
 [package]
 name = "brnv-audio-looper"
-version = "0.1.0"
+version = "0.2.0"
 description = "BRNV Audio Looper"
 authors = ["BRNV"]
 edition = "2021"
@@ -26,3 +26,6 @@ lto = true
 opt-level = 3
 strip = true
 panic = "abort"
+
+[target."cfg(windows)".dependencies]
+clipboard-win = "5"

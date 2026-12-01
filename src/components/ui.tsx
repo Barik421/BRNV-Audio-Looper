@@ -1,5 +1,6 @@
 import { Info } from "lucide-react";
-import { useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import "./ui.css";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
@@ -29,11 +30,21 @@ export function Spinner({ size = 14, label }: { size?: number; label?: string })
   return <span className="spinner" style={{ width: size, height: size }} role={label ? "status" : undefined} aria-label={label} />;
 }
 
-/** Hover/focus tooltip. The trigger gets aria-describedby for screen readers. */
+const TIP_MARGIN = 8;
+
+/**
+ * Hover/focus tooltip. Rendered in a portal with fixed positioning so it is
+ * never clipped by scroll containers, and kept inside the window: it shifts
+ * away from edges and flips below the trigger when there is no room above.
+ */
 export function Tooltip({ content, children, side = "top" }: { content: ReactNode; children: ReactNode; side?: "top" | "bottom" }) {
   const id = useId();
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number; placed: "top" | "bottom" } | null>(null);
   const timer = useRef<number>(0);
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
+
   const show = () => {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setOpen(true), 250);
@@ -41,9 +52,37 @@ export function Tooltip({ content, children, side = "top" }: { content: ReactNod
   const hide = () => {
     window.clearTimeout(timer.current);
     setOpen(false);
+    setPos(null);
   };
+
+  useLayoutEffect(() => {
+    if (!open || !anchorRef.current || !tipRef.current) return;
+    const a = anchorRef.current.getBoundingClientRect();
+    const t = tipRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let placed = side;
+    if (placed === "top" && a.top - t.height - TIP_MARGIN < 0) placed = "bottom";
+    else if (placed === "bottom" && a.bottom + t.height + TIP_MARGIN > vh) placed = "top";
+    const top = placed === "top" ? a.top - t.height - TIP_MARGIN : a.bottom + TIP_MARGIN;
+    const left = Math.min(Math.max(TIP_MARGIN, a.left + a.width / 2 - t.width / 2), vw - t.width - TIP_MARGIN);
+    setPos({ left, top, placed });
+  }, [open, side, content]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => hide();
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
   return (
     <span
+      ref={anchorRef}
       className="tip-anchor"
       onMouseEnter={show}
       onMouseLeave={hide}
@@ -53,9 +92,18 @@ export function Tooltip({ content, children, side = "top" }: { content: ReactNod
       aria-describedby={id}
     >
       {children}
-      <span id={id} role="tooltip" className={`tip tip--${side}${open ? " tip--open" : ""}`}>
-        {content}
-      </span>
+      {createPortal(
+        <span
+          ref={tipRef}
+          id={id}
+          role="tooltip"
+          className={`tip tip--${pos?.placed ?? side}${open && pos ? " tip--open" : ""}`}
+          style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999 }}
+        >
+          {content}
+        </span>,
+        document.body,
+      )}
     </span>
   );
 }

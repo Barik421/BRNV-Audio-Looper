@@ -74,6 +74,12 @@ export interface MixSpec {
   fadeIn?: number;
   fadeOut?: number;
   sampleRate: number;
+  /** Seconds of rendered audio to drop at the start (range starting mid-crossfade). */
+  skip?: number;
+  /** Position of this output on the full mix timeline (seconds). */
+  timelineOffset?: number;
+  /** Full mix length, so master fades land in the right place for a range. */
+  timelineTotal?: number;
 }
 
 export type Encoding = { kind: "mp3"; bitrate: number } | { kind: "wav"; bitDepth: number };

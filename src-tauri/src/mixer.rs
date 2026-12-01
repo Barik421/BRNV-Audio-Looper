@@ -32,7 +32,7 @@ pub struct Segment {
     pub duration: Option<f64>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MixSpec {
     pub segments: Vec<Segment>,
@@ -43,9 +43,25 @@ pub struct MixSpec {
     #[serde(default)]
     pub fade_out: f64,
     pub sample_rate: u32,
+    /// Seconds of rendered audio to discard before output starts. Lets a range
+    /// begin inside a crossfade: rendering starts a little earlier so the
+    /// overlap is mixed exactly as in the full mix, then the lead-in is dropped.
+    #[serde(default)]
+    pub skip: f64,
+    /// Where this output starts on the full mix timeline, seconds. Master
+    /// fades are placed relative to the full mix, not to this range.
+    #[serde(default)]
+    pub timeline_offset: f64,
+    /// Length of the full mix, seconds. `None` = this output is the full mix.
+    #[serde(default)]
+    pub timeline_total: Option<f64>,
 }
 
 impl MixSpec {
+    fn timeline_len(&self) -> f64 {
+        self.timeline_total.unwrap_or(self.timeline_offset + self.total_duration)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.segments.is_empty() {
             return Err("Add at least one track before exporting.".into());
@@ -56,8 +72,11 @@ impl MixSpec {
         if !(self.total_duration > 0.0 && self.total_duration <= 24.0 * 3600.0) {
             return Err("Mix duration must be between 1 second and 24 hours.".into());
         }
-        if self.fade_in < 0.0 || self.fade_out < 0.0 || self.fade_in + self.fade_out > self.total_duration {
+        if self.fade_in < 0.0 || self.fade_out < 0.0 || self.fade_in + self.fade_out > self.timeline_len() {
             return Err("Fade lengths are longer than the mix itself.".into());
+        }
+        if !(0.0..=120.0).contains(&self.skip) || self.timeline_offset < 0.0 || self.timeline_offset + self.total_duration > self.timeline_len() + 0.001 {
+            return Err("The selected range is outside the mix.".into());
         }
         if ![44_100, 48_000].contains(&self.sample_rate) {
             return Err("Sample rate must be 44.1 kHz or 48 kHz.".into());
@@ -95,6 +114,12 @@ struct Output<'a> {
     sink: &'a mut dyn Sink,
     written: u64,
     total: u64,
+    /// Frames still to discard before anything is written.
+    skip: u64,
+    /// Timeline position (frames) of the first written frame.
+    offset: u64,
+    /// Full timeline length in frames, for placing the fade-out.
+    timeline_total: u64,
     fade_in: u64,
     fade_out: u64,
     scratch: Vec<f32>,
@@ -109,6 +134,12 @@ impl Output<'_> {
 
     /// Returns true once the target length has been reached.
     fn emit(&mut self, data: &[f32]) -> Result<bool, String> {
+        let mut data = data;
+        if self.skip > 0 {
+            let drop = (self.skip as usize).min(data.len() / CHANNELS);
+            self.skip -= drop as u64;
+            data = &data[drop * CHANNELS..];
+        }
         let remaining = (self.total - self.written) as usize;
         let frames = (data.len() / CHANNELS).min(remaining);
         if frames == 0 {
@@ -118,12 +149,12 @@ impl Output<'_> {
         self.scratch.extend_from_slice(&data[..frames * CHANNELS]);
         if self.fade_in > 0 || self.fade_out > 0 {
             for f in 0..frames {
-                let i = self.written + f as u64;
+                let i = self.offset + self.written + f as u64;
                 let mut g = 1.0f64;
                 if i < self.fade_in {
                     g *= ((i as f64 + 0.5) / self.fade_in as f64 * FRAC_PI_2).sin();
                 }
-                let from_end = self.total - i; // >= 1
+                let from_end = self.timeline_total.saturating_sub(i).max(1);
                 if from_end <= self.fade_out {
                     g *= ((from_end as f64 - 0.5) / self.fade_out as f64 * FRAC_PI_2).sin();
                 }
@@ -179,6 +210,9 @@ pub fn mix(
         sink,
         written: 0,
         total: (spec.total_duration * sr).round() as u64,
+        skip: (spec.skip * sr).round() as u64,
+        offset: (spec.timeline_offset * sr).round() as u64,
+        timeline_total: (spec.timeline_len() * sr).round() as u64,
         fade_in: (spec.fade_in * sr).round() as u64,
         fade_out: (spec.fade_out * sr).round() as u64,
         scratch: Vec::with_capacity(CHUNK_FRAMES * CHANNELS),
@@ -254,7 +288,7 @@ pub fn mix(
         tail.extend(ring.drain(..));
         // If the mix ends inside this tail there is no next segment to fade
         // into: play the tail out as-is (matches the arrangement timeline).
-        if out.written + (tail.len() / CHANNELS) as u64 >= out.total {
+        if out.written + ((tail.len() / CHANNELS) as u64).saturating_sub(out.skip) >= out.total {
             out.emit(&tail)?;
             break;
         }
@@ -508,6 +542,7 @@ mod tests {
             fade_in: 0.0,
             fade_out: 0.0,
             sample_rate: 44_100,
+            ..Default::default()
         }
     }
 
@@ -515,6 +550,88 @@ mod tests {
         let mut sink = VecSink(Vec::new());
         let cancel = AtomicBool::new(false);
         let r = mix(s, &ConstFactory, &mut sink, &cancel, &mut |_, _| {}).unwrap();
+        (r, sink.0)
+    }
+
+    /// Every frame has a unique value (base + position in file), and the
+    /// segment in-point is honoured, like a real decoder with `-ss`.
+    struct RampSource {
+        base: f32,
+        pos: usize,
+        end: usize,
+    }
+    impl Source for RampSource {
+        fn read(&mut self, buf: &mut Vec<f32>, max: usize) -> Result<usize, String> {
+            let n = max.min(self.end - self.pos);
+            for k in 0..n {
+                let v = self.base + (self.pos + k) as f32 * 1e-6;
+                buf.push(v);
+                buf.push(-v);
+            }
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    struct RampFactory;
+    impl SourceFactory for RampFactory {
+        fn open(&self, seg: &Segment, sr: u32) -> Result<Box<dyn Source>, String> {
+            let mut it = seg.path.split(':');
+            let base: f32 = it.next().unwrap().parse().unwrap();
+            let frames: usize = it.next().unwrap().parse().unwrap();
+            let pos = (seg.start * sr as f64).round() as usize;
+            let end = match seg.duration {
+                Some(d) => (pos + (d * sr as f64).round() as usize).min(frames),
+                None => frames,
+            };
+            Ok(Box::new(RampSource { base, pos, end }))
+        }
+    }
+
+    /// A range rendered on its own (as the player and range export do) must be
+    /// sample-identical to the same span of the full mix, including when it
+    /// starts inside a crossfade and ends inside the master fade-out.
+    #[test]
+    fn range_render_matches_full_mix_slice() {
+        let sr = 44_100.0;
+        // A 10 s, B 12 s, C 9 s; 2 s crossfades. Timeline: A 0–10, B 8–20, C 18–27, A 25–35 …
+        let paths = ["0.1:441000", "0.3:529200", "0.5:396900", "0.1:441000"];
+        let mut full = spec(&paths, 2.0, 30.0);
+        full.fade_out = 4.0;
+        let (_, full_out) = run_with(&full, &RampFactory);
+
+        // Range 9.0–29.0 s starts inside the A→B crossfade (8–10 s).
+        // As the UI does: begin at A, rewound so the full 2 s tail is rendered, then skip.
+        let (from, to) = (9.0, 29.0);
+        let a_start = 10.0 - 2.0; // remaining in A must be >= crossfade
+        let skip = from - a_start; // 1 s
+        let range = MixSpec {
+            segments: vec![
+                Segment { path: paths[0].into(), start: a_start, duration: None },
+                Segment { path: paths[1].into(), start: 0.0, duration: None },
+                Segment { path: paths[2].into(), start: 0.0, duration: None },
+                Segment { path: paths[3].into(), start: 0.0, duration: None },
+            ],
+            crossfade: 2.0,
+            total_duration: to - from,
+            fade_out: 4.0,
+            sample_rate: 44_100,
+            skip,
+            timeline_offset: from,
+            timeline_total: Some(30.0),
+            ..Default::default()
+        };
+        let (_, range_out) = run_with(&range, &RampFactory);
+        let s = (from * sr) as usize * CHANNELS;
+        let e = (to * sr) as usize * CHANNELS;
+        assert_eq!(range_out.len(), e - s);
+        let max_diff = range_out.iter().zip(&full_out[s..e]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "range differs from full mix by {max_diff}");
+    }
+
+    fn run_with(s: &MixSpec, f: &dyn SourceFactory) -> (MixOutcome, Vec<f32>) {
+        let mut sink = VecSink(Vec::new());
+        let cancel = AtomicBool::new(false);
+        let r = mix(s, f, &mut sink, &cancel, &mut |_, _| {}).unwrap();
         (r, sink.0)
     }
 
@@ -641,6 +758,7 @@ mod tests {
             fade_in: 0.0,
             fade_out: 4.0,
             sample_rate: 44_100,
+            ..Default::default()
         };
         for (enc, ext) in [(Encoding::Mp3 { bitrate: 192 }, "mp3"), (Encoding::Wav { bit_depth: 24 }, "wav")] {
             let out = dir.join(format!("mix.{ext}"));

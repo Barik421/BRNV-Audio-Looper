@@ -6,7 +6,7 @@ with no accounts and no servers.
 
 **Stack:** Tauri 2 · Rust · React 19 · TypeScript · Vite · FFmpeg/FFprobe (LGPL v3 sidecars)
 
-## Features (v0.1, all free)
+## Features (v0.2, all free)
 
 - Import MP3, WAV, FLAC, M4A and OGG with drag-and-drop or a native dialog. Reorder by dragging the handle, or with the arrow keys.
 - Three playback modes:
@@ -16,8 +16,30 @@ with no accounts and no servers.
 - Crossfade from 0 to 30 s, including the loop from the last track back to the first. The crossfade is limited to half of the shortest track.
 - Target duration of 15, 30, 60, 90, 120 or 180 min, or a custom value from 1 to 600 min. Optional final fade-out.
 - Timeline arrangement with a ruler, the real crossfade gain curves drawn over the waveforms, zoom (Ctrl + scroll) and horizontal scrolling.
+- **Play the whole mix** (Space) from any point. Playback streams in chunks rendered by the export engine, so you hear exactly what will be in the file. Includes a playhead, click-to-jump and a **minimap** of the whole project for fast navigation.
+- **Render area:** drag on the ruler, or press I and O at the playhead, to export only part of the mix.
+- **Editable play order:** drag rows to move them, × to remove a play. Reset returns to the selected mode.
+- **Ctrl+V** imports files copied in File Explorer, or paths copied with Copy as path.
+- **Resizable and collapsible panels** in the style of Premiere. The layout is remembered.
 - Track preview, and transition preview rendered by **the same engine as the export**.
-- Export to MP3 (128–320 kbps) or WAV (16/24-bit, RF64 above 4 GB) at 44.1 or 48 kHz. Progress, elapsed time and cancellation are real.
+- Export to MP3 (128–320 kbps) or WAV (16/24-bit, RF64 above 4 GB) at 44.1 or 48 kHz. Progress, elapsed time and cancellation are real. A 2-hour MP3 renders in about 55 s; the Rust process uses under 50 MB and the UI stays responsive.
+- The export folder, format, bitrate, crossfade, duration, mode and panel layout are remembered between launches.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Space | Play / pause the mix |
+| Home | Playhead to the start |
+| I / O | Start / end of the render area at the playhead |
+| Ctrl+V | Paste audio files from the clipboard |
+| Ctrl+O | Add files |
+| Ctrl+E | Export |
+| Delete | Remove the selected track |
+| Alt+↑ / Alt+↓ | Move the selected track in the library |
+| Esc | Stop the preview, clear the area or the selection |
+
+Releases and updates (Microsoft Store): [docs/RELEASING.md](docs/RELEASING.md).
 
 ## How it works
 

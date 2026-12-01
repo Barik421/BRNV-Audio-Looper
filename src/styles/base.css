@@ -70,16 +70,13 @@ button:focus:not(:focus-visible) { box-shadow: none; }
 .workspace {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) minmax(280px, 320px);
-  grid-template-areas: "lib main settings";
-  gap: 1px;
+  /* Column widths come from the layout state (resizable, collapsible). */
   min-height: 0;
-  background: var(--border);
+  background: var(--bg-0);
 }
 .workspace > div { min-width: 0; min-height: 0; background: var(--bg-0); }
-.workspace__library { grid-area: lib; display: flex; }
+.workspace__library { display: flex; }
 .workspace__main {
-  grid-area: main;
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
@@ -87,29 +84,48 @@ button:focus:not(:focus-visible) { box-shadow: none; }
   overflow-x: hidden;
   overflow-y: auto;
 }
-.workspace__settings { grid-area: settings; display: flex; }
+.workspace__settings { display: flex; }
+
+/* ---------- Splitters & collapsed rails ---------- */
+.workspace > .splitter {
+  position: relative;
+  z-index: 5;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  transition: background var(--dur-fast) var(--ease);
+}
+.splitter::after { content: ""; position: absolute; inset: 0 -4px; }
+.splitter:hover, .splitter:active, .splitter:focus-visible { background: var(--accent); }
+.splitter:focus-visible { box-shadow: none; }
+.workspace > .divider { background: var(--border); }
+body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-select: none; }
+.rail {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; height: 100%;
+  padding: 12px 0; border: 0; background: var(--bg-1); color: var(--text-2); font: inherit; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.rail:hover { background: var(--bg-2); color: var(--text-1); }
+.rail__icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius); }
+.rail__label { writing-mode: vertical-rl; font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; }
+.rail--left .rail__label { transform: rotate(180deg); }
+.rail__badge { padding: 1px 5px; border-radius: 8px; background: var(--bg-3); color: var(--text-1); font-size: var(--fs-tiny); }
+.panel__actions { display: flex; align-items: center; gap: 4px; }
 
 /* Laptops and 125–150 % scaling: keep three columns, just narrower side panels. */
-@media (max-width: 1280px) {
-  .workspace { grid-template-columns: minmax(240px, 280px) minmax(0, 1fr) minmax(264px, 288px); }
-  .chips { grid-template-columns: repeat(3, 1fr); }
-  .chip--wide { grid-column: span 3; }
-  .arrangement__hint { display: none; }
-}
 
 /* Smallest windows (down to the 940 px minimum): still three columns so the
    arrangement stays in view; trim secondary details instead. */
-@media (max-width: 1100px) {
-  .workspace { grid-template-columns: 232px minmax(0, 1fr) 256px; }
-  .workspace__main { padding: 12px; gap: 12px; }
+.workspace__main { container-type: inline-size; }
+@container (max-width: 640px) {
+  .arrangement__hint { display: none; }
   .segmented__opt svg { display: none; }
   .transition-bar { gap: var(--s-1); padding: var(--s-1) 12px; }
   .transition-bar__time { display: none; }
-  .track__rate { display: none; }
-  .library .panel__head { padding: 12px; gap: var(--s-1); }
   .label-full { display: none; }
+  .transport__time { font-size: var(--fs-small); }
 }
-@media (min-width: 1101px) {
+@container (min-width: 641px) {
   .label-short { display: none; }
 }
 

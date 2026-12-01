@@ -1,9 +1,9 @@
-import { FolderOpen } from "lucide-react";
+import { FolderOpen, PanelRightClose } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { getEntitlements } from "../lib/entitlements";
 import { estimateSize, formatBytes, formatDuration } from "../lib/format";
 import { DURATION_PRESETS, type Settings } from "../state/useSettings";
-import { Button, Field, Segmented, Slider, Switch } from "./ui";
+import { Button, Field, Segmented, Slider, Switch, Tooltip } from "./ui";
 import "./ExportSettings.css";
 
 interface Props {
@@ -17,11 +17,15 @@ interface Props {
   folderMissing: boolean;
   disabled: boolean;
   onDurationValidity: (valid: boolean) => void;
+  onCollapse: () => void;
+  range: { from: number; to: number } | null;
+  useRange: boolean;
+  onUseRange: (v: boolean) => void;
 }
 
 export const MIN_CUSTOM_MINUTES = 1;
 
-export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, fileName, onFileName, onChooseFolder, folderMissing, disabled, onDurationValidity }: Props) {
+export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, fileName, onFileName, onChooseFolder, folderMissing, disabled, onDurationValidity, onCollapse, range, useRange, onUseRange }: Props) {
   const ent = getEntitlements();
   const ids = { custom: useId(), name: useId(), bitrate: useId() };
   const [customText, setCustomText] = useState(String(settings.durationMinutes));
@@ -35,14 +39,33 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
   useEffect(() => onDurationValidity(!customInvalid), [customInvalid, onDurationValidity]);
   const xf = Math.min(settings.crossfade, maxCrossfade);
   const clamped = settings.crossfade > maxCrossfade;
-  const size = estimateSize(settings.durationMinutes * 60, settings.format, settings.mp3Bitrate, settings.wavBitDepth, settings.sampleRate);
+  const size = estimateSize(range && useRange ? range.to - range.from : settings.durationMinutes * 60, settings.format, settings.mp3Bitrate, settings.wavBitDepth, settings.sampleRate);
 
   return (
     <section className="panel export-settings" aria-labelledby="export-settings-title">
       <div className="panel__head">
         <h2 id="export-settings-title" className="panel__title">Export Settings</h2>
+        <Tooltip content="Collapse export settings">
+          <Button variant="ghost" size="sm" icon={<PanelRightClose size={15} />} aria-label="Collapse export settings" onClick={onCollapse} />
+        </Tooltip>
       </div>
       <div className="export-settings__body">
+        <Field
+          label="Render"
+          tip={<>Drag on the timeline ruler (or press I and O at the playhead) to mark a range, then choose it here to export only that part.</>}
+          hint={!range ? "Whole mix. Select a range on the timeline ruler to export only part of it." : undefined}
+        >
+          <Segmented
+            label="Render area"
+            value={range && useRange ? "range" : "all"}
+            onChange={(v) => onUseRange(v === "range")}
+            options={[
+              { value: "all", label: "Whole mix", disabled },
+              { value: "range", label: range ? `Range ${formatDuration(range.from)}–${formatDuration(range.to)}` : "Range", disabled: disabled || !range },
+            ]}
+          />
+        </Field>
+
         <fieldset className="field" disabled={disabled}>
           <legend className="field__label">Target duration</legend>
           <div className="chips" role="radiogroup" aria-label="Target duration">

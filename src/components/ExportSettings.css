@@ -90,3 +90,10 @@ fieldset.field legend { padding: 0; margin-bottom: var(--s-1); }
 }
 .folder-row__path.is-empty { color: var(--text-3); }
 .is-error { color: var(--error); }
+
+/* Adapts to the panel's own (resizable) width. */
+.export-settings { container-type: inline-size; }
+@container (max-width: 300px) {
+  .chips { grid-template-columns: repeat(3, 1fr); }
+  .chip--wide { grid-column: span 3; }
+}

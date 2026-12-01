@@ -197,6 +197,38 @@ pub async fn render_preview(app: AppHandle, jobs: State<'_, Jobs>, mix: MixSpec)
     Ok(PreviewResult { path: Some(out.to_string_lossy().to_string()) })
 }
 
+/// Collects rendered audio in memory.
+struct PcmSink(Vec<u8>);
+impl Sink for PcmSink {
+    fn write(&mut self, samples: &[f32]) -> Result<(), String> {
+        self.0.reserve(samples.len() * 4);
+        for s in samples {
+            self.0.extend_from_slice(&s.to_le_bytes());
+        }
+        Ok(())
+    }
+}
+
+/// Renders a short span of the mix (used by the mix player, which streams the
+/// arrangement in consecutive chunks) and returns interleaved stereo f32 PCM.
+/// No files are written. Same engine as the export, so playback matches it.
+#[tauri::command]
+pub async fn render_pcm(mix: MixSpec) -> Result<tauri::ipc::Response, String> {
+    if mix.total_duration > 60.0 {
+        return Err("Playback chunks are limited to 60 seconds.".into());
+    }
+    let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let frames = (mix.total_duration * mix.sample_rate as f64).round() as usize;
+        let mut sink = PcmSink(Vec::with_capacity(frames * mixer::CHANNELS * 4));
+        let never = AtomicBool::new(false);
+        mixer::mix(&mix, &FfmpegSourceFactory, &mut sink as &mut dyn Sink, &never, &mut |_, _| {})?;
+        Ok(sink.0)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[tauri::command]
 pub fn cancel_preview(jobs: State<'_, Jobs>) {
     if let Some(prev) = jobs.preview_cancel.lock().unwrap().take() {

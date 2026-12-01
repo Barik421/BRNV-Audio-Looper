@@ -155,3 +155,11 @@
   transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 .drop-hint.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-hover); }
+
+.library { container-type: inline-size; }
+@container (max-width: 290px) {
+  .track__rate { display: none; }
+  .library .panel__head { padding: 12px; gap: var(--s-1); }
+  .library .panel__head .btn--secondary span { display: none; }
+  .library .panel__head .btn--secondary { width: 28px; padding: 0; }
+}

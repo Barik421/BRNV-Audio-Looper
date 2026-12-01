@@ -1,7 +1,7 @@
 {
   "name": "brnv-audio-looper",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "BRNV Audio Looper — build long, seamless audio mixes with crossfades, offline.",
   "scripts": {
@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "fetch-ffmpeg": "node scripts/fetch-ffmpeg.mjs",
     "icons": "tauri icon src-tauri/app-icon.svg",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "version:check": "node scripts/check-version.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.0",

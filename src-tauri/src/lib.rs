@@ -36,6 +36,48 @@ fn folder_exists(path: String) -> bool {
     std::path::Path::new(&path).is_dir()
 }
 
+/// File paths on the clipboard: files copied in File Explorer (CF_HDROP), or
+/// text containing paths (e.g. Explorer's "Copy as path", one per line).
+/// Only paths that exist are returned; the UI filters by audio format.
+#[tauri::command]
+fn clipboard_paths() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use clipboard_win::{formats, get_clipboard};
+        if let Ok(files) = get_clipboard::<Vec<String>, _>(formats::FileList) {
+            if !files.is_empty() {
+                return files;
+            }
+        }
+        if let Ok(text) = get_clipboard::<String, _>(formats::Unicode) {
+            return paths_from_text(&text);
+        }
+    }
+    Vec::new()
+}
+
+fn paths_from_text(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim().trim_matches('"').trim())
+        .filter(|l| !l.is_empty() && std::path::Path::new(l).is_file())
+        .map(|l| l.to_string())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_copy_as_path_text() {
+        let dir = std::env::temp_dir().join(format!("brnv-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a b.mp3");
+        std::fs::write(&a, b"x").unwrap();
+        let text = format!("\"{}\"\r\n\"{}\"\r\nnot a path", a.display(), dir.join("missing.wav").display());
+        assert_eq!(super::paths_from_text(&text), vec![a.to_string_lossy().to_string()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -51,6 +93,8 @@ pub fn run() {
             jobs::start_export,
             jobs::cancel_export,
             jobs::render_preview,
+            jobs::render_pcm,
+            clipboard_paths,
             jobs::cancel_preview,
         ])
         .run(tauri::generate_context!())

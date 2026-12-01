@@ -13,6 +13,9 @@ export const api = {
   cancelExport: (jobId: string) => invoke<boolean>("cancel_export", { jobId }),
   renderPreview: (mix: MixSpec) => invoke<{ path: string | null }>("render_preview", { mix }),
   cancelPreview: () => invoke<void>("cancel_preview"),
+  /** Interleaved stereo f32 PCM for a span of the mix. */
+  renderPcm: (mix: MixSpec) => invoke<ArrayBuffer>("render_pcm", { mix }),
+  clipboardPaths: () => invoke<string[]>("clipboard_paths"),
 };
 
 export const SUPPORTED_EXTENSIONS = ["mp3", "wav", "flac", "m4a", "ogg"] as const;

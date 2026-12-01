@@ -1,4 +1,4 @@
-import { AudioLines, GripVertical, Pause, Play, Plus, Trash2, Upload } from "lucide-react";
+import { AudioLines, ClipboardPaste, GripVertical, PanelLeftClose, Pause, Play, Plus, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { trackColor } from "../lib/colors";
 import { formatDuration } from "../lib/format";
@@ -24,6 +24,8 @@ interface Props {
   onMove: (from: number, to: number) => void;
   onPlay: (track: Track) => void;
   onStop: () => void;
+  onPaste: () => void;
+  onCollapse: () => void;
 }
 
 export function TrackLibrary(props: Props) {
@@ -41,9 +43,17 @@ export function TrackLibrary(props: Props) {
             </span>
           )}
         </div>
-        <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={onAdd} disabled={disabled}>
-          Add Audio
-        </Button>
+        <div className="panel__actions">
+          <Tooltip content="Paste audio files from the clipboard (Ctrl+V)">
+            <Button variant="ghost" size="sm" icon={<ClipboardPaste size={14} />} aria-label="Paste audio files" onClick={props.onPaste} disabled={disabled} />
+          </Tooltip>
+          <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={onAdd} disabled={disabled}>
+            Add Audio
+          </Button>
+          <Tooltip content="Collapse library">
+            <Button variant="ghost" size="sm" icon={<PanelLeftClose size={15} />} aria-label="Collapse library" onClick={props.onCollapse} />
+          </Tooltip>
+        </div>
       </div>
 
       {tracks.length === 0 ? (
@@ -72,7 +82,7 @@ function EmptyLibrary({ dragActive, disabled, onAdd }: { dragActive: boolean; di
       <Button variant="primary" icon={<Plus size={15} />} onClick={onAdd} disabled={disabled}>
         Add Audio
       </Button>
-      <p className="dropzone__formats">MP3 · WAV · FLAC · M4A · OGG</p>
+      <p className="dropzone__formats">MP3 · WAV · FLAC · M4A · OGG · or paste with Ctrl+V</p>
     </div>
   );
 }

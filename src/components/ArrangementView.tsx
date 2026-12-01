@@ -1,9 +1,11 @@
-import { ChevronLeft, ChevronRight, Headphones, Maximize2, Square, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type WheelEvent } from "react";
+import { ChevronLeft, ChevronRight, Headphones, Maximize2, Pause, Play, Square, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from "react";
 import { trackColor, withAlpha } from "../lib/colors";
 import { formatDuration, formatLongDuration } from "../lib/format";
 import type { Arrangement, ReadyTrack } from "../lib/types";
 import type { PlayerState } from "../state/usePlayer";
+import type { MixPlayerState } from "../state/useMixPlayer";
+import { Minimap } from "./Minimap";
 import { SequenceList } from "./SequenceList";
 import { Button, InfoTip, Spinner, Tooltip } from "./ui";
 import "./ArrangementView.css";
@@ -15,19 +17,32 @@ const PAD_Y = 8;
 const CANVAS_H = RULER_H + PAD_Y + LANE_H * 2 + LANE_GAP + PAD_Y;
 const MAX_PPS = 40; // pixels per second at full zoom
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+const LEFT = 8; // timeline left padding, px
+
+export type Range = { from: number; to: number };
 
 interface Props {
   arrangement: Arrangement;
   tracksById: Map<string, ReadyTrack>;
   selectedTrackId: string | null;
   player: PlayerState;
+  mix: MixPlayerState;
+  range: Range | null;
   analyzing: boolean;
   hasTracks: boolean;
+  customOrder: boolean;
+  modeLabel: string;
   onPreviewTransition: (index: number) => void;
   onStop: () => void;
+  onPlayPause: () => void;
+  onSeek: (t: number) => void;
+  onRange: (r: Range | null) => void;
+  onEditOrder: (order: string[]) => void;
+  onResetOrder: () => void;
 }
 
-export function ArrangementView({ arrangement, tracksById, selectedTrackId, player, analyzing, hasTracks, onPreviewTransition, onStop }: Props) {
+export function ArrangementView(props: Props) {
+  const { arrangement, tracksById, selectedTrackId, player, mix, range, analyzing, hasTracks, onPreviewTransition, onStop, onSeek, onRange } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [viewW, setViewW] = useState(0);
@@ -36,19 +51,18 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
   const [hoverTransition, setHoverTransition] = useState<number | null>(null);
   const [selectedT, setSelectedT] = useState(0);
   const [hoverTitle, setHoverTitle] = useState("");
+  const rangeDrag = useRef<{ anchor: number; startX: number; moved: boolean } | null>(null);
 
   const { items, transitions, totalDuration, crossfade } = arrangement;
-  const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - 16) / totalDuration : 1;
+  const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - LEFT * 2) / totalDuration : 1;
   const pps = Math.min(MAX_PPS, fitPps * zoom);
-  const contentW = Math.max(viewW, Math.ceil(totalDuration * pps) + 16);
+  const contentW = Math.max(viewW, Math.ceil(totalDuration * pps) + LEFT * 2);
   const maxZoom = Math.max(1, MAX_PPS / fitPps);
 
-  // Keep the selected transition valid as the arrangement changes.
   useEffect(() => {
     setSelectedT((s) => (transitions.length === 0 ? 0 : Math.min(s, transitions.length - 1)));
   }, [transitions.length]);
 
-  // Fit again when the mix length changes substantially.
   useEffect(() => setZoom(1), [totalDuration]);
 
   useLayoutEffect(() => {
@@ -61,7 +75,22 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
   }, [hasTracks]);
 
   const playingTransition = player.target?.kind === "transition" ? player.target : null;
-  const playheadTime = playingTransition && player.status === "playing" ? playingTransition.timelineStart + player.position : null;
+  const transitionHead = playingTransition && player.status === "playing" ? playingTransition.timelineStart + player.position : null;
+  const playhead = transitionHead ?? mix.position;
+
+  const setScroll = useCallback((x: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollLeft = Math.max(0, x);
+    setScrollLeft(el.scrollLeft);
+  }, []);
+
+  // Follow the playhead while the mix plays (only matters when zoomed in).
+  useEffect(() => {
+    if (!mix.playing || zoom === 1) return;
+    const x = LEFT + mix.position * pps;
+    if (x < scrollLeft + 24 || x > scrollLeft + viewW - 48) setScroll(x - viewW / 3);
+  }, [mix.playing, mix.position, pps, zoom, scrollLeft, viewW, setScroll]);
 
   // ---------- drawing ----------
   useEffect(() => {
@@ -73,14 +102,14 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
     const ctx = canvas.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, viewW, CANVAS_H);
-    const X = (t: number) => 8 + t * pps - scrollLeft;
-    const t0 = (scrollLeft - 8) / pps;
+    const X = (t: number) => LEFT + t * pps - scrollLeft;
+    const t0 = (scrollLeft - LEFT) / pps;
     const t1 = (scrollLeft + viewW) / pps;
+    const font = "500 11px 'Inter Variable', 'Segoe UI', sans-serif";
 
     // Ruler
-    const minSpacing = 84;
-    const step = TICK_STEPS.find((s) => s * pps >= minSpacing) ?? 7200;
-    ctx.font = "500 11px 'Inter Variable', 'Segoe UI', sans-serif";
+    const step = TICK_STEPS.find((s) => s * pps >= 84) ?? 7200;
+    ctx.font = font;
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#141C29";
     ctx.fillRect(0, 0, viewW, RULER_H);
@@ -94,16 +123,27 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
       ctx.fillRect(x, RULER_H, 1, CANVAS_H - RULER_H);
       ctx.fillStyle = "#9BAABC";
       ctx.fillText(formatDuration(t), x + 4, RULER_H / 2);
-      // minor ticks
       for (let k = 1; k < 4; k++) {
-        const mx = Math.round(X(t + (step * k) / 4)) + 0.5;
         if (t + (step * k) / 4 > totalDuration) break;
         ctx.fillStyle = "#293547";
-        ctx.fillRect(mx, RULER_H - 4, 1, 4);
+        ctx.fillRect(Math.round(X(t + (step * k) / 4)) + 0.5, RULER_H - 4, 1, 4);
       }
     }
 
-    // Items (binary search for the first visible one)
+    // Render range
+    if (range) {
+      const xs = X(range.from);
+      const xe = X(range.to);
+      ctx.fillStyle = "rgba(75,157,255,0.10)";
+      ctx.fillRect(xs, RULER_H, xe - xs, CANVAS_H - RULER_H);
+      ctx.fillStyle = "rgba(75,157,255,0.55)";
+      ctx.fillRect(xs, 2, xe - xs, RULER_H - 6);
+      ctx.fillStyle = "#4B9DFF";
+      ctx.fillRect(Math.round(xs), 0, 2, CANVAS_H);
+      ctx.fillRect(Math.round(xe) - 1, 0, 2, CANVAS_H);
+    }
+
+    // Items
     let lo = 0;
     let hi = items.length;
     while (lo < hi) {
@@ -112,7 +152,7 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
       else hi = mid;
     }
     const laneY = (i: number) => RULER_H + PAD_Y + (i % 2) * (LANE_H + LANE_GAP);
-    for (let i = lo; i < items.length && items[i].start <= t1; i++) {
+    for (let i = lo; i < items.length && items[i].start <= t1 && items[i].start < totalDuration; i++) {
       const it = items[i];
       const track = tracksById.get(it.trackId);
       if (!track) continue;
@@ -155,14 +195,12 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
         const h = Math.max(1, p * g * amp * 2);
         ctx.fillRect(px, mid - h / 2, 2, h);
       }
-
-      // Label (sticks to the left edge while scrolled)
       if (w > 48) {
         const lx = Math.max(x + 8, 8);
         const maxW = Math.min(x + w - lx - 8, 260);
         if (maxW > 24) {
           ctx.fillStyle = emph ? "#F2F5FA" : "#9BAABC";
-          ctx.font = "500 11px 'Inter Variable', 'Segoe UI', sans-serif";
+          ctx.font = font;
           ctx.fillText(ellipsize(ctx, `${i + 1}  ${track.fileName.replace(/\.[^.]+$/, "")}`, maxW), lx, y + 11);
         }
       }
@@ -184,16 +222,6 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
       ctx.fillStyle = active ? "#70B8FF" : "rgba(155,170,188,0.45)";
       ctx.fillRect(Math.round(xs), top - 4, 1, h + 8);
       if (xe - xs >= 2) ctx.fillRect(Math.round(xe), top - 4, 1, h + 8);
-      if (active) {
-        // Handle on the ruler so the selection is visible even at small zoom.
-        ctx.beginPath();
-        const cx = (xs + xe) / 2;
-        ctx.moveTo(cx - 5, RULER_H - 7);
-        ctx.lineTo(cx + 5, RULER_H - 7);
-        ctx.lineTo(cx, RULER_H - 1);
-        ctx.closePath();
-        ctx.fill();
-      }
     }
 
     // End of mix
@@ -204,25 +232,27 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
     }
 
     // Playhead
-    if (playheadTime !== null) {
-      const x = Math.round(X(playheadTime)) + 0.5;
+    const x = Math.round(X(playhead)) + 0.5;
+    if (x >= -4 && x <= viewW + 4) {
       ctx.fillStyle = "#F2F5FA";
-      ctx.fillRect(x - 0.5, RULER_H - 6, 2, CANVAS_H - RULER_H + 6);
+      ctx.fillRect(x - 0.5, RULER_H - 2, 2, CANVAS_H - RULER_H + 2);
       ctx.beginPath();
-      ctx.arc(x + 0.5, RULER_H - 6, 4, 0, Math.PI * 2);
+      ctx.moveTo(x - 5.5, 2);
+      ctx.lineTo(x + 6.5, 2);
+      ctx.lineTo(x + 0.5, RULER_H - 2);
+      ctx.closePath();
       ctx.fill();
     }
-  }, [items, transitions, totalDuration, crossfade, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedT, hoverTransition, playheadTime, playingTransition]);
+  }, [items, transitions, totalDuration, crossfade, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedT, hoverTransition, playhead, playingTransition, range]);
 
   // ---------- interaction ----------
   const timeAt = (clientX: number) => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    return (clientX - rect.left - 8 + scrollLeft) / pps;
+    return Math.max(0, Math.min(totalDuration, (clientX - rect.left - LEFT + scrollLeft) / pps));
   };
   const transitionAt = useCallback(
     (t: number) => {
       const pad = 5 / pps;
-      // Transitions are sorted by start time.
       let lo = 0;
       let hi = transitions.length;
       while (lo < hi) {
@@ -236,40 +266,67 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
     [transitions, pps, totalDuration],
   );
 
-  const onMove = (e: MouseEvent) => {
+  const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const y = e.clientY - rect.top;
     const t = timeAt(e.clientX);
+    if (y <= RULER_H) {
+      // Ruler: click = move playhead, drag = select a render range.
+      e.currentTarget.setPointerCapture(e.pointerId);
+      rangeDrag.current = { anchor: t, startX: e.clientX, moved: false };
+      return;
+    }
+    const ti = transitionAt(t);
+    if (ti !== null) {
+      setSelectedT(ti);
+      onPreviewTransition(transitions[ti].index);
+    } else {
+      onSeek(t);
+    }
+  };
+  const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
+    const t = timeAt(e.clientX);
+    const d = rangeDrag.current;
+    if (d) {
+      if (Math.abs(e.clientX - d.startX) > 4) d.moved = true;
+      if (d.moved) onRange({ from: snap(Math.min(d.anchor, t)), to: snap(Math.max(d.anchor, t)) });
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (e.clientY - rect.top <= RULER_H) {
+      setHoverTransition(null);
+      setHoverTitle(`${formatDuration(t)} — click to move the playhead, drag to select a render range`);
+      return;
+    }
     const ti = transitionAt(t);
     setHoverTransition(ti);
     if (ti !== null) {
       const tr = transitions[ti];
-      const a = tracksById.get(tr.fromTrackId)?.fileName ?? "";
-      const b = tracksById.get(tr.toTrackId)?.fileName ?? "";
-      setHoverTitle(`Transition ${ti + 1}: ${a} → ${b} at ${formatDuration(tr.start)} — click to preview`);
+      setHoverTitle(`Transition ${ti + 1}: ${tracksById.get(tr.fromTrackId)?.fileName ?? ""} → ${tracksById.get(tr.toTrackId)?.fileName ?? ""} at ${formatDuration(tr.start)} — click to preview`);
       return;
     }
     const it = items.find((x) => x.start <= t && t <= Math.min(x.end, totalDuration));
-    setHoverTitle(it ? `${it.index + 1}. ${tracksById.get(it.trackId)?.fileName ?? ""} · ${formatDuration(it.start)}–${formatDuration(Math.min(it.end, totalDuration))}` : "");
+    setHoverTitle(it ? `${it.index + 1}. ${tracksById.get(it.trackId)?.fileName ?? ""} · ${formatDuration(it.start)}–${formatDuration(Math.min(it.end, totalDuration))} — click to move the playhead` : "");
   };
-  const onClick = (e: MouseEvent) => {
-    const ti = transitionAt(timeAt(e.clientX));
-    if (ti !== null) {
-      setSelectedT(ti);
-      onPreviewTransition(transitions[ti].index);
-    }
+  const onPointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
+    const d = rangeDrag.current;
+    rangeDrag.current = null;
+    if (!d) return;
+    if (!d.moved) onSeek(timeAt(e.clientX));
+    else if (range && range.to - range.from < 1) onRange(null);
   };
+
   const zoomAround = (factor: number, anchorX?: number) => {
     const el = scrollRef.current;
     if (!el) return;
     const nz = Math.min(maxZoom, Math.max(1, zoom * factor));
     if (nz === zoom) return;
     const ax = anchorX ?? viewW / 2;
-    const tAnchor = (el.scrollLeft + ax - 8) / pps;
+    const tAnchor = (el.scrollLeft + ax - LEFT) / pps;
     const npps = Math.min(MAX_PPS, fitPps * nz);
     setZoom(nz);
-    requestAnimationFrame(() => {
-      el.scrollLeft = Math.max(0, tAnchor * npps + 8 - ax);
-      setScrollLeft(el.scrollLeft);
-    });
+    requestAnimationFrame(() => setScroll(tAnchor * npps + LEFT - ax));
   };
   const onWheel = (e: WheelEvent) => {
     if (!e.ctrlKey) return;
@@ -279,14 +336,10 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
   };
 
   const revealTransition = (ti: number) => {
-    const el = scrollRef.current;
     const tr = transitions[ti];
-    if (!el || !tr) return;
-    const x = 8 + ((tr.start + tr.end) / 2) * pps;
-    if (x < el.scrollLeft + 40 || x > el.scrollLeft + viewW - 40) {
-      el.scrollLeft = Math.max(0, x - viewW / 2);
-      setScrollLeft(el.scrollLeft);
-    }
+    if (!tr) return;
+    const x = LEFT + ((tr.start + tr.end) / 2) * pps;
+    if (x < scrollLeft + 40 || x > scrollLeft + viewW - 40) setScroll(x - viewW / 2);
   };
   const stepTransition = (d: number) => {
     const n = Math.max(0, Math.min(transitions.length - 1, selectedT + d));
@@ -297,6 +350,8 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
   const current = transitions[selectedT];
   const isPlayingCurrent = !!current && playingTransition?.index === current.index;
   const plays = useMemo(() => items.filter((i) => i.start < totalDuration).length, [items, totalDuration]);
+  const viewStart = Math.max(0, (scrollLeft - LEFT) / pps);
+  const viewEnd = Math.min(totalDuration, (scrollLeft + viewW - LEFT) / pps);
 
   return (
     <section className="panel arrangement" aria-labelledby="arr-title">
@@ -323,7 +378,33 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
         </div>
       ) : (
         <>
-          <div className="arrangement__toolbar">
+          <div className="transport">
+            <Tooltip content={mix.playing ? "Pause (Space)" : "Play mix from the playhead (Space)"}>
+              <button
+                type="button"
+                className={`transport__play${mix.playing ? " is-playing" : ""}`}
+                aria-label={mix.playing ? "Pause mix" : "Play mix"}
+                onClick={props.onPlayPause}
+                disabled={items.length === 0}
+              >
+                {mix.buffering ? <Spinner size={14} /> : mix.playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+              </button>
+            </Tooltip>
+            <div className="transport__time tnum" aria-live="off">
+              <span className="transport__now">{formatDuration(playhead)}</span>
+              <span className="transport__sep">/</span>
+              <span>{formatDuration(totalDuration)}</span>
+            </div>
+            {range && (
+              <div className="range-chip tnum">
+                <span className="range-chip__label">Range</span>
+                {formatDuration(range.from)}–{formatDuration(range.to)}
+                <button type="button" className="range-chip__clear" aria-label="Clear render range" onClick={() => onRange(null)}>
+                  <X size={12} />
+                </button>
+              </div>
+            )}
+            <span className="transport__spacer" />
             <div className="arrangement__zoom" role="group" aria-label="Timeline zoom">
               <Tooltip content="Zoom out">
                 <Button variant="ghost" size="sm" icon={<ZoomOut size={14} />} aria-label="Zoom out" disabled={zoom <= 1} onClick={() => zoomAround(0.5)} />
@@ -335,24 +416,19 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
                 <Button variant="ghost" size="sm" icon={<ZoomIn size={14} />} aria-label="Zoom in" disabled={zoom >= maxZoom} onClick={() => zoomAround(2)} />
               </Tooltip>
             </div>
-            <span className="arrangement__hint">Click a transition on the timeline to hear it</span>
           </div>
 
-          <div
-            ref={scrollRef}
-            className="arrangement__scroll"
-            onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
-            onWheel={onWheel}
-          >
+          <div ref={scrollRef} className="arrangement__scroll" onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)} onWheel={onWheel}>
             <div style={{ width: contentW, height: CANVAS_H }}>
               <canvas
                 ref={canvasRef}
                 className={`arrangement__canvas${hoverTransition !== null ? " is-pointer" : ""}`}
                 style={{ width: viewW, height: CANVAS_H }}
                 title={hoverTitle}
-                onMouseMove={onMove}
-                onMouseLeave={() => setHoverTransition(null)}
-                onClick={onClick}
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+                onPointerLeave={() => setHoverTransition(null)}
                 role="img"
                 aria-label={`Arrangement of ${plays} plays with ${transitions.length} crossfades, total ${formatLongDuration(totalDuration)}.`}
               />
@@ -362,6 +438,20 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
                 <Spinner size={14} /> Analyzing audio…
               </div>
             )}
+          </div>
+
+          <div className="arrangement__minimap">
+            <Minimap
+              arrangement={arrangement}
+              tracksById={tracksById}
+              viewStart={viewStart}
+              viewEnd={viewEnd}
+              playhead={playhead}
+              range={range}
+              onPan={(center) => setScroll(LEFT + center * pps - viewW / 2)}
+              onSeek={onSeek}
+            />
+            <p className="arrangement__hint">Click the timeline to move the playhead · drag on the ruler to select a range to render · I / O set range start / end</p>
           </div>
 
           <div className="transition-bar">
@@ -406,12 +496,26 @@ export function ArrangementView({ arrangement, tracksById, selectedTrackId, play
             )}
           </div>
 
-          <SequenceList items={items} tracksById={tracksById} totalDuration={totalDuration} selectedTrackId={selectedTrackId} />
+          <SequenceList
+            items={items}
+            tracksById={tracksById}
+            totalDuration={totalDuration}
+            selectedTrackId={selectedTrackId}
+            playhead={playhead}
+            customOrder={props.customOrder}
+            modeLabel={props.modeLabel}
+            onSeek={onSeek}
+            onEditOrder={props.onEditOrder}
+            onResetOrder={props.onResetOrder}
+          />
         </>
       )}
     </section>
   );
 }
+
+/** Ranges snap to whole tenths of a second. */
+const snap = (t: number) => Math.round(t * 10) / 10;
 
 function EmptyLanes() {
   return (
