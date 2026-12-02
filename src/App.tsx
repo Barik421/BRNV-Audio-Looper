@@ -18,6 +18,9 @@ import { Button } from "./components/ui";
 import { api, errorMessage, SUPPORTED_EXTENSIONS } from "./lib/api";
 import { buildArrangement, maxCrossfadeFor, newSeed, rangeSpec, transitionPreviewSpec } from "./lib/arrangement";
 import { formatDuration, formatLongDuration } from "./lib/format";
+import { I18nProvider, resolveLanguage, setCurrentLang, translate, translateBackend, translatePlural } from "./i18n";
+import type { StringKey } from "./i18n/strings";
+import { DURATION_PRESETS } from "./state/useSettings";
 import type { Encoding, EngineStatus, PlaybackMode } from "./lib/types";
 import { useExport } from "./state/useExport";
 import { LAYOUT_LIMITS, useLayout } from "./state/useLayout";
@@ -27,7 +30,6 @@ import { DEFAULT_SETTINGS, useSettings } from "./state/useSettings";
 import { useToasts } from "./state/useToasts";
 import { useTracks } from "./state/useTracks";
 
-const MODE_LABEL: Record<PlaybackMode, string> = { sequential: "Sequential Loop", random: "Random Shuffle", smart: "Smart Shuffle" };
 const LAST_VERSION_KEY = "brnv.audio-looper.last-version";
 
 function isTyping(t: EventTarget | null) {
@@ -41,8 +43,21 @@ function isActivatable(t: EventTarget | null) {
 export default function App() {
   const { toasts, notify, dismiss } = useToasts();
   const { settings, update, patch } = useSettings();
-  const { tracks, ready, byId, loadingCount, importPaths, remove, move } = useTracks(notify);
-  const player = usePlayer(notify.error);
+  const lang = resolveLanguage(settings.language);
+  setCurrentLang(lang); // formatters used below read the current language
+  const i18n = useMemo(
+    () => ({
+      t: (k: StringKey, v?: Record<string, string | number>) => translate(lang, k, v),
+      tp: (b: string, n: number, v?: Record<string, string | number>) => translatePlural(lang, b, n, v),
+      tb: (m: string) => translateBackend(lang, m),
+    }),
+    [lang],
+  );
+  const { t } = i18n;
+  const MODE_LABEL: Record<PlaybackMode, string> = { sequential: t("mode.sequential"), random: t("mode.random"), smart: t("mode.smart") };
+  const { tracks, ready, byId, loadingCount, importPaths, remove, move } = useTracks(notify, i18n);
+  const playerText = useMemo(() => ({ playbackFailed: t("toast.playbackFailed"), previewFailed: t("toast.previewFailed") }), [t]);
+  const player = usePlayer(notify.error, playerText);
   const exporter = useExport();
   const layout = useLayout();
 
@@ -73,11 +88,12 @@ export default function App() {
         setVersion(v);
         // Store/installer updates replace the app; tell the user once.
         const last = localStorage.getItem(LAST_VERSION_KEY);
-        if (last && last !== v) notify.info(`Updated to version ${v}`, "Your settings and layout were kept.");
+        if (last && last !== v) notify.info(t("toast.updated", { version: v }), t("toast.updatedDetail"));
         localStorage.setItem(LAST_VERSION_KEY, v);
       })
       .catch(() => {});
     checkEngine();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkEngine, notify]);
 
   useEffect(() => {
@@ -141,8 +157,8 @@ export default function App() {
 
   // Default file name follows the settings until the user types their own.
   const autoName = rangeActive
-    ? `BRNV Mix - ${MODE_LABEL[settings.mode]} - ${formatDuration(range!.from).replace(/:/g, ".")} to ${formatDuration(range!.to).replace(/:/g, ".")}`
-    : `BRNV Mix - ${MODE_LABEL[settings.mode]} - ${formatLongDuration(targetSeconds)}`;
+    ? `${t("file.mix")} - ${MODE_LABEL[settings.mode]} - ${formatDuration(range!.from).replace(/:/g, ".")} ${t("file.to")} ${formatDuration(range!.to).replace(/:/g, ".")}`
+    : `${t("file.mix")} - ${MODE_LABEL[settings.mode]} - ${formatLongDuration(targetSeconds)}`;
   useEffect(() => {
     if (!fileNameEdited.current) setFileName(autoName);
   }, [autoName]);
@@ -152,7 +168,7 @@ export default function App() {
     (from: number, to: number) => rangeSpec(arrangement, byId, from, to, { fadeOut, sampleRate: settings.sampleRate }),
     [arrangement, byId, fadeOut, settings.sampleRate],
   );
-  const mix = useMixPlayer({ total: targetSeconds, sampleRate: settings.sampleRate, build: buildRange, onError: notify.error });
+  const mix = useMixPlayer({ total: targetSeconds, sampleRate: settings.sampleRate, build: buildRange, onError: notify.error, errorTitle: t("toast.playbackStopped") });
 
   const playPause = useCallback(() => {
     if (mix.state.playing) mix.pause();
@@ -202,22 +218,23 @@ export default function App() {
     const picked = await open({
       multiple: true,
       directory: false,
-      title: "Add audio files",
-      filters: [{ name: "Audio files", extensions: [...SUPPORTED_EXTENSIONS] }],
+      title: t("dialog.addAudio"),
+      filters: [{ name: t("dialog.audioFiles"), extensions: [...SUPPORTED_EXTENSIONS] }],
     });
     if (picked) void importPaths(Array.isArray(picked) ? picked : [picked]);
-  }, [importPaths]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importPaths, lang]);
 
   const canImport = engineReady && !exporting;
   const paste = useCallback(async () => {
     if (!canImport) return;
     const paths = await api.clipboardPaths().catch(() => [] as string[]);
     if (paths.length === 0) {
-      notify.info("Nothing to paste", "Copy audio files in File Explorer (Ctrl+C), then press Ctrl+V here.");
+      notify.info(t("toast.nothingToPaste"), t("toast.nothingToPasteDetail"));
       return;
     }
     void importPaths(paths);
-  }, [canImport, importPaths, notify]);
+  }, [canImport, importPaths, notify, t]);
 
   const canImportRef = useRef(canImport);
   canImportRef.current = canImport;
@@ -246,24 +263,24 @@ export default function App() {
 
   // ---------- export ----------
   const chooseFolder = useCallback(async () => {
-    const dir = await open({ directory: true, multiple: false, title: "Choose export folder", defaultPath: settings.folder ?? undefined });
+    const dir = await open({ directory: true, multiple: false, title: t("dialog.chooseFolder"), defaultPath: settings.folder ?? undefined });
     if (typeof dir === "string") update("folder", dir);
-  }, [settings.folder, update]);
+  }, [settings.folder, update, t]);
 
   const blocker = !engine
-    ? "Checking the audio engine…"
+    ? t("block.checking")
     : !engine.available
-      ? "The audio engine is missing, so export is unavailable."
+      ? t("block.engine")
       : ready.length === 0
-        ? "Add at least one track to export."
+        ? t("block.noTracks")
         : loadingCount > 0
-          ? "Waiting for tracks to finish loading…"
+          ? t("block.loading")
           : !durationValid
-            ? "Enter a valid target duration."
+            ? t("block.duration")
             : !settings.folder || folderMissing
-              ? "Choose a destination folder."
+              ? t("block.folder")
               : !fileName.trim()
-                ? "Enter a file name."
+                ? t("block.fileName")
                 : null;
 
   const encoding: Encoding = settings.format === "mp3" ? { kind: "mp3", bitrate: settings.mp3Bitrate } : { kind: "wav", bitDepth: settings.wavBitDepth };
@@ -280,13 +297,15 @@ export default function App() {
     if (mix.state.playing) mix.pause();
     const spec = rangeSpec(arrangement, byId, exportFrom, exportTo, { fadeOut, sampleRate: settings.sampleRate });
     const result = await exporter.start(spec, encoding, settings.folder, fileName.trim());
-    if (result?.status === "completed") notify.success("Export complete", result.fileName);
-  }, [blocker, exporting, settings, player, mix, arrangement, byId, exportFrom, exportTo, fadeOut, exporter, encoding, fileName, notify]);
+    if (result?.status === "completed") notify.success(t("toast.exportComplete"), result.fileName);
+  }, [blocker, exporting, settings, player, mix, arrangement, byId, exportFrom, exportTo, fadeOut, exporter, encoding, fileName, notify, t]);
 
   const qualityLabel = settings.format === "mp3" ? `MP3 ${settings.mp3Bitrate} kbps` : `WAV ${settings.wavBitDepth}-bit`;
-  const lengthLabel = rangeActive ? `Range ${formatDuration(exportFrom)}–${formatDuration(exportTo)} (${formatDuration(exportTo - exportFrom)})` : formatLongDuration(targetSeconds);
-  const summary = `${lengthLabel} · ${qualityLabel} · ${arrangement.crossfade} s crossfade · ${customOrder ? "Custom order" : MODE_LABEL[settings.mode]}${
-    settings.fadeOutEnabled ? ` · ${settings.fadeOutSeconds} s fade-out` : ""
+  const lengthLabel = rangeActive
+    ? t("bar.summaryRange", { from: formatDuration(exportFrom), to: formatDuration(exportTo), length: formatDuration(exportTo - exportFrom) })
+    : formatLongDuration(targetSeconds);
+  const summary = `${lengthLabel} · ${qualityLabel} · ${t("bar.summaryCrossfade", { xf: arrangement.crossfade })} · ${customOrder ? t("mode.custom") : MODE_LABEL[settings.mode]}${
+    settings.fadeOutEnabled ? ` · ${t("bar.summaryFade", { n: settings.fadeOutSeconds })}` : ""
   }`;
 
   // ---------- keyboard shortcuts ----------
@@ -294,14 +313,16 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || settingsOpen) return;
       const typing = isTyping(e.target);
-      const k = e.key.toLowerCase();
-      if (e.ctrlKey && k === "o" && canImport) {
+      // Physical key codes, so shortcuts work in any keyboard layout
+      // (with a Ukrainian layout Ctrl+V arrives as key "м").
+      const k = e.code;
+      if (e.ctrlKey && k === "KeyO" && canImport) {
         e.preventDefault();
         void addAudio();
-      } else if (e.ctrlKey && k === "v" && !typing) {
+      } else if (e.ctrlKey && k === "KeyV" && !typing) {
         e.preventDefault();
         void paste();
-      } else if (e.ctrlKey && k === "e" && !typing) {
+      } else if (e.ctrlKey && k === "KeyE" && !typing) {
         e.preventDefault();
         void startExport();
       } else if (typing || e.ctrlKey || e.altKey || e.metaKey) {
@@ -313,10 +334,10 @@ export default function App() {
       } else if (e.key === " " && !isActivatable(e.target) && ready.length > 0) {
         e.preventDefault();
         playPause();
-      } else if (k === "i" && ready.length > 0) {
+      } else if (k === "KeyI" && ready.length > 0) {
         const t = mix.positionRef.current;
         changeRange({ from: Math.round(t * 10) / 10, to: range && range.to > t + 1 ? range.to : targetSeconds });
-      } else if (k === "o" && ready.length > 0) {
+      } else if (k === "KeyO" && ready.length > 0) {
         const t = mix.positionRef.current;
         changeRange({ from: range && range.from < t - 1 ? range.from : 0, to: Math.round(t * 10) / 10 });
       } else if (e.key === "Home") {
@@ -338,6 +359,7 @@ export default function App() {
   const { layout: lay } = layout;
 
   return (
+    <I18nProvider lang={lang}>
     <div className={`app${exporting ? " is-exporting" : ""}`}>
       <Header version={version} onOpenSettings={() => setSettingsOpen(true)} />
 
@@ -345,10 +367,10 @@ export default function App() {
         <div className="banner banner--error" role="alert">
           <AlertTriangle size={16} />
           <div className="banner__text">
-            <strong>Audio engine missing.</strong> {engine.message} Importing and exporting are disabled until it is restored.
+            <strong>{t("engine.missing")}</strong> {t("engine.missingDetail", { message: translateBackend(lang, engine.message ?? "") })}
           </div>
           <Button variant="secondary" size="sm" icon={<RefreshCw size={13} />} onClick={checkEngine}>
-            Check Again
+            {t("engine.checkAgain")}
           </Button>
         </div>
       )}
@@ -356,7 +378,7 @@ export default function App() {
       <main className="workspace" style={{ gridTemplateColumns: `${layout.libraryWidth}px 1px minmax(0, 1fr) 1px ${layout.settingsWidth}px` }}>
         <div className="workspace__library">
           {lay.libraryCollapsed ? (
-            <CollapsedRail label="Track Library" icon={<Library size={16} />} badge={tracks.length ? String(tracks.length) : undefined} side="left" onExpand={() => layout.patch({ libraryCollapsed: false })} />
+            <CollapsedRail label={t("lib.title")} icon={<Library size={16} />} badge={tracks.length ? String(tracks.length) : undefined} side="left" onExpand={() => layout.patch({ libraryCollapsed: false })} />
           ) : (
             <TrackLibrary
               tracks={tracks}
@@ -379,7 +401,7 @@ export default function App() {
           <div className="divider" />
         ) : (
           <Splitter
-            label="Resize track library"
+            label={t("panel.resizeLibrary")}
             value={layout.libraryWidth}
             min={L.library.min}
             max={L.library.max}
@@ -389,7 +411,7 @@ export default function App() {
           />
         )}
         <div className="workspace__main">
-          <ModePanel mode={settings.mode} onChange={setMode} onReshuffle={reshuffle} trackCount={ready.length} />
+          <ModePanel mode={settings.mode} onChange={setMode} onReshuffle={reshuffle} trackCount={ready.length} customOrder={!!customOrder} />
           <ArrangementView
             arrangement={arrangement}
             tracksById={byId}
@@ -411,13 +433,19 @@ export default function App() {
             onRange={changeRange}
             onEditOrder={setCustomOrder}
             onResetOrder={() => setCustomOrder(null)}
+            maxCrossfade={maxXf}
+            onCrossfade={(xf) => update("crossfade", xf)}
+            onTotalChange={(secs) => {
+              const minutes = Math.round((secs / 60) * 1000) / 1000;
+              patch({ durationMinutes: minutes, customDuration: !(DURATION_PRESETS as readonly number[]).includes(minutes) });
+            }}
           />
         </div>
         {lay.settingsCollapsed ? (
           <div className="divider" />
         ) : (
           <Splitter
-            label="Resize export settings"
+            label={t("panel.resizeSettings")}
             value={layout.settingsWidth}
             min={L.settings.min}
             max={L.settings.max}
@@ -428,7 +456,7 @@ export default function App() {
         )}
         <div className="workspace__settings">
           {lay.settingsCollapsed ? (
-            <CollapsedRail label="Export Settings" icon={<SlidersHorizontal size={16} />} side="right" onExpand={() => layout.patch({ settingsCollapsed: false })} />
+            <CollapsedRail label={t("exp.title")} icon={<SlidersHorizontal size={16} />} side="right" onExpand={() => layout.patch({ settingsCollapsed: false })} />
           ) : (
             <ExportSettings
               settings={settings}
@@ -461,7 +489,7 @@ export default function App() {
         onExport={startExport}
         onCancel={exporter.cancel}
         onDismiss={exporter.reset}
-        onOpenFolder={(p) => revealItemInDir(p).catch((e) => notify.error("Couldn't open the folder", errorMessage(e)))}
+        onOpenFolder={(p) => revealItemInDir(p).catch((e) => notify.error(t("toast.folderOpenFailed"), errorMessage(e)))}
         onPlayResult={(p) => playTrack(`export:${p}`, p)}
       />
 
@@ -471,10 +499,10 @@ export default function App() {
         settings={settings}
         update={update}
         onReset={() => {
-          patch({ ...DEFAULT_SETTINGS, folder: settings.folder });
+          patch({ ...DEFAULT_SETTINGS, folder: settings.folder, language: settings.language });
           layout.reset();
           fileNameEdited.current = false;
-          notify.info("Settings and layout reset to defaults");
+          notify.info(t("toast.reset"));
         }}
         engine={engine}
         version={version}
@@ -482,7 +510,7 @@ export default function App() {
           try {
             await openPath(await resolveResource("licenses"));
           } catch (e) {
-            notify.error("Couldn't open the license files", errorMessage(e));
+            notify.error(t("toast.licensesOpenFailed"), errorMessage(e));
           }
         }}
       />
@@ -490,5 +518,6 @@ export default function App() {
       <Toasts toasts={toasts} onDismiss={dismiss} />
       {dragActive && <div className="drop-overlay" aria-hidden />}
     </div>
+    </I18nProvider>
   );
 }

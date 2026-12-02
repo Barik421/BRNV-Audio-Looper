@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { LanguageSetting } from "../i18n";
 import type { ExportFormat, PlaybackMode } from "../lib/types";
 
 export const DURATION_PRESETS = [15, 30, 60, 90, 120, 180] as const;
@@ -16,6 +17,7 @@ export interface Settings {
   fadeOutEnabled: boolean;
   fadeOutSeconds: number;
   sampleRate: 44100 | 48000;
+  language: LanguageSetting;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -30,6 +32,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fadeOutEnabled: true,
   fadeOutSeconds: 10,
   sampleRate: 44100,
+  language: "system",
 };
 
 const KEY = "brnv.audio-looper.settings.v1";

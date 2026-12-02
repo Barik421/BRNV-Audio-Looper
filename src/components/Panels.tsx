@@ -1,5 +1,6 @@
 import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { useRef } from "react";
+import { useI18n } from "../i18n";
 
 /**
  * Vertical splitter between workspace columns. Drag to resize, double-click to
@@ -23,6 +24,7 @@ export function Splitter({
   onChange: (width: number) => void;
   onReset: () => void;
 }) {
+  const { t } = useI18n();
   const start = useRef<{ x: number; w: number } | null>(null);
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -61,15 +63,16 @@ export function Splitter({
       onPointerCancel={onUp}
       onDoubleClick={onReset}
       onKeyDown={onKey}
-      title="Drag to resize · double-click to reset"
+      title={t("panel.resizeTip")}
     />
   );
 }
 
 /** Narrow strip shown in place of a collapsed panel. */
 export function CollapsedRail({ label, icon, badge, side, onExpand }: { label: string; icon: ReactNode; badge?: string; side: "left" | "right"; onExpand: () => void }) {
+  const { t } = useI18n();
   return (
-    <button type="button" className={`rail rail--${side}`} onClick={onExpand} aria-label={`Show ${label}`} title={`Show ${label}`}>
+    <button type="button" className={`rail rail--${side}`} onClick={onExpand} aria-label={t("panel.show", { label })} title={t("panel.show", { label })}>
       <span className="rail__icon">{icon}</span>
       <span className="rail__label">{label}</span>
       {badge && <span className="rail__badge tnum">{badge}</span>}

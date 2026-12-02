@@ -153,15 +153,19 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   padding: var(--s-2);
 }
 .panel__title-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.panel__title { margin: 0; color: var(--text-1); font-size: var(--fs-h2); font-weight: 600; white-space: nowrap; }
+.panel__title { margin: 0; overflow: hidden; color: var(--text-1); font-size: var(--fs-h2); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .panel__meta { overflow: hidden; color: var(--text-2); font-size: var(--fs-tiny); text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---------- Mode panel ---------- */
-.mode-panel { padding: var(--s-2); gap: 12px; }
-.mode-panel__row { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); }
-.mode-panel__label { display: flex; align-items: center; gap: 6px; }
-.mode-panel__control { min-width: 0; }
-.mode-panel__desc { margin: 0; color: var(--text-2); font-size: var(--fs-small); animation: fade-in var(--dur) var(--ease); }
+/* ---------- Mode bar (compact, one line) ---------- */
+.workspace__main .panel.mode-bar {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 8px 6px 16px;
+}
+.mode-bar__title { flex: none; margin: 0; color: var(--text-2); font-size: var(--fs-small); font-weight: 600; letter-spacing: 0.02em; }
+.mode-bar__control { flex: 1; min-width: 0; max-width: 620px; }
 
 /* ---------- Toasts ---------- */
 .toasts {
@@ -252,3 +256,9 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 }
 
 @keyframes fade-in { from { opacity: 0; } }
+
+/* Long mode names (e.g. Ukrainian) need the room: drop the icons when the centre column is narrow. */
+@container (max-width: 820px) {
+  .mode-bar .segmented__opt svg { display: none; }
+  .mode-bar__title { display: none; }
+}

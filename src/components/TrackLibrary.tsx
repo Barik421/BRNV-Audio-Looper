@@ -6,6 +6,7 @@ import type { Track } from "../lib/types";
 import type { PlayerState } from "../state/usePlayer";
 import { MiniWaveform } from "./MiniWaveform";
 import { Button, Spinner, Tooltip } from "./ui";
+import { useI18n } from "../i18n";
 import "./TrackLibrary.css";
 
 const ROW = 64; // row height
@@ -30,28 +31,29 @@ interface Props {
 
 export function TrackLibrary(props: Props) {
   const { tracks, dragActive, disabled, onAdd } = props;
+  const { t, tp } = useI18n();
   const total = tracks.reduce((s, t) => s + (t.info?.duration ?? 0), 0);
 
   return (
     <section className="panel library" aria-labelledby="library-title">
       <div className="panel__head">
         <div className="panel__title-row">
-          <h2 id="library-title" className="panel__title">Track Library</h2>
+          <h2 id="library-title" className="panel__title">{t("lib.title")}</h2>
           {tracks.length > 0 && (
             <span className="panel__meta tnum">
-              {tracks.length} {tracks.length === 1 ? "track" : "tracks"} · {formatDuration(total)}
+              {tp("lib.count", tracks.length)} · {formatDuration(total)}
             </span>
           )}
         </div>
         <div className="panel__actions">
-          <Tooltip content="Paste audio files from the clipboard (Ctrl+V)">
-            <Button variant="ghost" size="sm" icon={<ClipboardPaste size={14} />} aria-label="Paste audio files" onClick={props.onPaste} disabled={disabled} />
+          <Tooltip content={t("lib.paste")}>
+            <Button variant="ghost" size="sm" icon={<ClipboardPaste size={14} />} aria-label={t("lib.pasteShort")} onClick={props.onPaste} disabled={disabled} />
           </Tooltip>
           <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={onAdd} disabled={disabled}>
-            Add Audio
+            {t("lib.add")}
           </Button>
-          <Tooltip content="Collapse library">
-            <Button variant="ghost" size="sm" icon={<PanelLeftClose size={15} />} aria-label="Collapse library" onClick={props.onCollapse} />
+          <Tooltip content={t("lib.collapse")}>
+            <Button variant="ghost" size="sm" icon={<PanelLeftClose size={15} />} aria-label={t("lib.collapse")} onClick={props.onCollapse} />
           </Tooltip>
         </div>
       </div>
@@ -63,7 +65,7 @@ export function TrackLibrary(props: Props) {
           <TrackList {...props} />
           <div className={`drop-hint${dragActive ? " is-active" : ""}`} aria-hidden>
             <Upload size={14} />
-            <span>{dragActive ? "Release to add files" : "Drop more audio files anywhere"}</span>
+            <span>{dragActive ? t("lib.releaseToAdd") : t("lib.dropMore")}</span>
           </div>
         </>
       )}
@@ -72,22 +74,24 @@ export function TrackLibrary(props: Props) {
 }
 
 function EmptyLibrary({ dragActive, disabled, onAdd }: { dragActive: boolean; disabled: boolean; onAdd: () => void }) {
+  const { t } = useI18n();
   return (
     <div className={`dropzone${dragActive ? " is-active" : ""}`}>
       <div className="dropzone__icon">
         <AudioLines size={22} />
       </div>
-      <p className="dropzone__title">{dragActive ? "Release to import" : "Drop audio files here"}</p>
-      <p className="dropzone__text">Add two or more tracks to build a long, seamless mix. Order and mode can be changed at any time.</p>
+      <p className="dropzone__title">{dragActive ? t("lib.releaseToImport") : t("lib.dropHere")}</p>
+      <p className="dropzone__text">{t("lib.emptyText")}</p>
       <Button variant="primary" icon={<Plus size={15} />} onClick={onAdd} disabled={disabled}>
-        Add Audio
+        {t("lib.add")}
       </Button>
-      <p className="dropzone__formats">MP3 · WAV · FLAC · M4A · OGG · or paste with Ctrl+V</p>
+      <p className="dropzone__formats">{t("lib.formats")}</p>
     </div>
   );
 }
 
 function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop }: Props) {
+  const { t: tr } = useI18n();
   const [drag, setDrag] = useState<{ id: string; from: number; dy: number } | null>(null);
   const startY = useRef(0);
   const listRef = useRef<HTMLOListElement>(null);
@@ -128,7 +132,7 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
   };
 
   return (
-    <ol ref={listRef} className={`track-list${drag ? " is-dragging" : ""}`} aria-label="Imported tracks">
+    <ol ref={listRef} className={`track-list${drag ? " is-dragging" : ""}`} aria-label={tr("lib.list")}>
       {tracks.map((t, i) => {
         let offset = 0;
         if (drag) {
@@ -151,7 +155,7 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
               type="button"
               className="track__handle"
               data-handle={t.id}
-              aria-label={`Reorder ${t.fileName}. Use arrow keys to move.`}
+              aria-label={tr("lib.reorder", { name: t.fileName })}
               onPointerDown={(e) => onHandleDown(e, t.id, i)}
               onPointerMove={onHandleMove}
               onPointerUp={onHandleUp}
@@ -168,7 +172,7 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
               </div>
               {t.status === "loading" || !t.info ? (
                 <div className="track__meta">
-                  <Spinner size={10} /> Reading metadata…
+                  <Spinner size={10} /> {tr("lib.reading")}
                 </div>
               ) : (
                 <div className="track__meta tnum">
@@ -180,12 +184,12 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
               <MiniWaveform peaks={t.peaks} color={color} progress={progress} />
             </div>
             <div className="track__actions">
-              <Tooltip content={playing ? "Stop" : "Play track"}>
+              <Tooltip content={playing ? tr("lib.stop") : tr("lib.playTrack")}>
                 <Button
                   variant="ghost"
                   size="sm"
                   icon={playing ? <Pause size={14} /> : <Play size={14} />}
-                  aria-label={playing ? `Stop ${t.fileName}` : `Play ${t.fileName}`}
+                  aria-label={playing ? tr("lib.stopNamed", { name: t.fileName }) : tr("lib.playNamed", { name: t.fileName })}
                   aria-pressed={playing}
                   disabled={t.status !== "ready"}
                   onClick={(e) => {
@@ -195,13 +199,13 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
                   }}
                 />
               </Tooltip>
-              <Tooltip content="Remove">
+              <Tooltip content={tr("lib.remove")}>
                 <Button
                   variant="ghost"
                   size="sm"
                   className="track__remove"
                   icon={<Trash2 size={14} />}
-                  aria-label={`Remove ${t.fileName}`}
+                  aria-label={tr("lib.removeNamed", { name: t.fileName })}
                   onClick={(e) => {
                     e.stopPropagation();
                     if (playing) onStop();

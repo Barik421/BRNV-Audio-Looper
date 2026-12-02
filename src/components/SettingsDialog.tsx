@@ -1,5 +1,6 @@
-import { CheckCircle2, AlertCircle, FileText, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileText, X } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { LANGUAGE_NAMES, useI18n, type LanguageSetting } from "../i18n";
 import type { EngineStatus } from "../lib/types";
 import type { Settings } from "../state/useSettings";
 import { AppIcon } from "./AppIcon";
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export function SettingsDialog({ open, onClose, settings, update, onReset, engine, version, onOpenLicenses }: Props) {
+  const { t, tb } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
@@ -28,13 +30,28 @@ export function SettingsDialog({ open, onClose, settings, update, onReset, engin
   return (
     <dialog ref={ref} className="dialog" aria-labelledby="settings-title" onClose={onClose} onCancel={onClose}>
       <div className="dialog__head">
-        <h2 id="settings-title" className="dialog__title">Settings</h2>
-        <Button variant="ghost" size="sm" icon={<X size={15} />} aria-label="Close settings" onClick={onClose} />
+        <h2 id="settings-title" className="dialog__title">
+          {t("set.title")}
+        </h2>
+        <Button variant="ghost" size="sm" icon={<X size={15} />} aria-label={t("set.close")} onClick={onClose} />
       </div>
       <div className="dialog__body">
-        <Field label="Output sample rate" hint="44.1 kHz is standard for music. 48 kHz suits video projects.">
+        <Field label={t("set.language")}>
+          <Segmented<LanguageSetting>
+            label={t("set.language")}
+            value={settings.language}
+            onChange={(v) => update("language", v)}
+            options={[
+              { value: "system", label: t("set.languageSystem") },
+              { value: "uk", label: LANGUAGE_NAMES.uk },
+              { value: "en", label: LANGUAGE_NAMES.en },
+            ]}
+          />
+        </Field>
+
+        <Field label={t("set.sampleRate")} hint={t("set.sampleRateHint")}>
           <Segmented
-            label="Output sample rate"
+            label={t("set.sampleRate")}
             value={String(settings.sampleRate) as "44100" | "48000"}
             onChange={(v) => update("sampleRate", Number(v) as 44100 | 48000)}
             options={[
@@ -45,10 +62,12 @@ export function SettingsDialog({ open, onClose, settings, update, onReset, engin
         </Field>
 
         <div className="field">
-          <div className="field__label">Audio engine</div>
+          <div className="field__label">{t("set.engine")}</div>
           <div className={`engine-status${engine?.available ? " is-ok" : " is-bad"}`}>
             {engine?.available ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
-            <span>{engine ? (engine.available ? `FFmpeg ${engine.ffmpegVersion ?? ""} — ready` : engine.message) : "Checking…"}</span>
+            <span>
+              {engine ? (engine.available ? t("set.engineReady", { version: engine.ffmpegVersion ?? "" }) : tb(engine.message ?? "")) : t("set.checking")}
+            </span>
           </div>
         </div>
 
@@ -56,24 +75,21 @@ export function SettingsDialog({ open, onClose, settings, update, onReset, engin
           <AppIcon size={36} />
           <div>
             <div className="about__name">BRNV Audio Looper</div>
-            <div className="about__meta tnum">Version {version} · All features free · Works fully offline</div>
+            <div className="about__meta tnum">{t("set.about", { version })}</div>
           </div>
         </div>
-        <p className="about__legal">
-          Audio decoding and encoding use FFmpeg, licensed under the GNU LGPL v3 or later. FFmpeg is shipped as separate, unmodified
-          executables. Its license and source information are included with the app.
-        </p>
+        <p className="about__legal">{t("set.legal")}</p>
       </div>
       <div className="dialog__foot">
         <Button variant="ghost" icon={<FileText size={14} />} onClick={onOpenLicenses}>
-          Open License Files
+          {t("set.licenses")}
         </Button>
         <span className="dialog__spacer" />
         <Button variant="ghost" onClick={onReset}>
-          Reset to Defaults
+          {t("set.reset")}
         </Button>
         <Button variant="primary" onClick={onClose}>
-          Done
+          {t("set.done")}
         </Button>
       </div>
     </dialog>

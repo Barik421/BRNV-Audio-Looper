@@ -16,7 +16,7 @@ export interface PlayerState {
 const IDLE: PlayerState = { target: null, status: "idle", position: 0, duration: 0 };
 
 /** One shared audio element for previews; only one thing plays at a time. */
-export function usePlayer(onError: (title: string, detail?: string) => void) {
+export function usePlayer(onError: (title: string, detail?: string) => void, text: { playbackFailed: string; previewFailed: string }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [state, setState] = useState<PlayerState>(IDLE);
   const request = useRef(0);
@@ -74,10 +74,10 @@ export function usePlayer(onError: (title: string, detail?: string) => void) {
       } catch (e) {
         if (req !== request.current) return;
         setState(IDLE);
-        onError("Playback failed", errorMessage(e));
+        onError(text.playbackFailed, errorMessage(e));
       }
     },
-    [onError],
+    [onError, text.playbackFailed],
   );
 
   const playTrack = useCallback(
@@ -104,10 +104,10 @@ export function usePlayer(onError: (title: string, detail?: string) => void) {
       } catch (e) {
         if (req !== request.current) return;
         setState(IDLE);
-        onError("Couldn't render the transition preview", errorMessage(e));
+        onError(text.previewFailed, errorMessage(e));
       }
     },
-    [playFile, onError],
+    [playFile, onError, text.previewFailed],
   );
 
   return { state, playTrack, playTransition, stop };

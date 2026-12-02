@@ -21,6 +21,8 @@ with no accounts and no servers.
 - **Editable play order:** drag rows to move them, × to remove a play. Reset returns to the selected mode.
 - **Ctrl+V** imports files copied in File Explorer, or paths copied with Copy as path.
 - **Resizable and collapsible panels** in the style of Premiere. The layout is remembered.
+- The mix length can be **typed straight into TOTAL** (90, 45:00, 1:30:00, 2h, 90 хв), and the crossfade can be changed by **dragging the edge** of a transition on the timeline.
+- **Ukrainian and English** interface. The language follows Windows and can be changed in Settings. Shortcuts work in any keyboard layout.
 - Track preview, and transition preview rendered by **the same engine as the export**.
 - Export to MP3 (128–320 kbps) or WAV (16/24-bit, RF64 above 4 GB) at 44.1 or 48 kHz. Progress, elapsed time and cancellation are real. A 2-hour MP3 renders in about 55 s; the Rust process uses under 50 MB and the UI stays responsive.
 - The export folder, format, bitrate, crossfade, duration, mode and panel layout are remembered between launches.
@@ -31,6 +33,9 @@ with no accounts and no servers.
 |---|---|
 | Space | Play / pause the mix |
 | Home | Playhead to the start |
+| = / − (or Ctrl+= / Ctrl+−) | Zoom the timeline in / out around the playhead |
+| \ | Show the whole mix |
+| Wheel, touchpad swipe | Scroll the timeline · Ctrl+wheel or pinch zooms at the cursor |
 | I / O | Start / end of the render area at the playhead |
 | Ctrl+V | Paste audio files from the clipboard |
 | Ctrl+O | Add files |

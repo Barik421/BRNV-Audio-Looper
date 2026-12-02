@@ -24,7 +24,7 @@ const START_DELAY = 0.06;
  * back-to-back on the AudioContext clock, so playback is gapless and exactly
  * what the exported file will contain. Memory stays at a few chunks.
  */
-export function useMixPlayer(opts: { total: number; sampleRate: number; build: RangeBuilder; onError: (title: string, detail?: string) => void }) {
+export function useMixPlayer(opts: { total: number; sampleRate: number; build: RangeBuilder; onError: (title: string, detail?: string) => void; errorTitle: string }) {
   const [state, setState] = useState<MixPlayerState>({ playing: false, buffering: false, position: 0 });
   const ctxRef = useRef<AudioContext | null>(null);
   const session = useRef(0);
@@ -114,7 +114,7 @@ export function useMixPlayer(opts: { total: number; sampleRate: number; build: R
         session.current++;
         clearSources();
         setState((s) => ({ ...s, playing: false, buffering: false }));
-        optsRef.current.onError("Playback stopped", errorMessage(e));
+        optsRef.current.onError(optsRef.current.errorTitle, errorMessage(e));
       }
     } finally {
       fetching.current = false;

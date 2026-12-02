@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { api, errorMessage, hasSupportedExtension } from "../lib/api";
 import { TRACK_COLORS } from "../lib/colors";
 import { getEntitlements } from "../lib/entitlements";
+import type { I18n } from "../i18n";
 import type { ReadyTrack, Track } from "../lib/types";
 
 export const WAVEFORM_BUCKETS = 800;
@@ -14,7 +15,8 @@ interface Notify {
 let idCounter = 0;
 const newId = () => `t${Date.now().toString(36)}${(idCounter++).toString(36)}`;
 
-export function useTracks(notify: Notify) {
+export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
+  const { t: tr, tp, tb } = i18n;
   const [tracks, setTracks] = useState<Track[]>([]);
   const colorCursor = useRef(0);
 
@@ -29,8 +31,8 @@ export function useTracks(notify: Notify) {
       if (rejected.length) {
         const name = rejected[0].split(/[\\/]/).pop();
         notify.error(
-          rejected.length === 1 ? `“${name}” isn't a supported audio file` : `${rejected.length} files aren't supported audio files`,
-          "Supported formats: MP3, WAV, FLAC, M4A and OGG.",
+          rejected.length === 1 ? tr("toast.unsupportedOne", { name: name ?? "" }) : tr("toast.unsupportedMany", { count: rejected.length }),
+          tr("toast.supportedFormats"),
         );
       }
       const limit = getEntitlements().maxTracks;
@@ -56,13 +58,13 @@ export function useTracks(notify: Notify) {
               .catch(() => patchTrack(t.id, { peaks: [] }));
           } catch (e) {
             setTracks((ts) => ts.filter((x) => x.id !== t.id));
-            notify.error("Couldn't import a file", errorMessage(e));
+            notify.error(tr("toast.importFailed"), tb(errorMessage(e)));
           }
         }),
       );
-      if (added > 0) notify.success(added === 1 ? "Track added" : `${added} tracks added`);
+      if (added > 0) notify.success(added === 1 ? tr("toast.trackAdded") : tp("toast.tracksAdded", added));
     },
-    [notify, patchTrack],
+    [notify, patchTrack, tr, tp, tb],
   );
 
   const remove = useCallback((id: string) => setTracks((ts) => ts.filter((t) => t.id !== id)), []);

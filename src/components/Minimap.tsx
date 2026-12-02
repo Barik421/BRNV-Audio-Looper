@@ -15,6 +15,7 @@ export function Minimap({
   viewEnd,
   playhead,
   range,
+  label,
   onPan,
   onSeek,
 }: {
@@ -25,6 +26,7 @@ export function Minimap({
   viewEnd: number;
   playhead: number | null;
   range: { from: number; to: number } | null;
+  label: string;
   /** Center the visible window on this time. */
   onPan: (center: number) => void;
   onSeek: (t: number) => void;
@@ -117,7 +119,7 @@ export function Minimap({
       onPointerUp={() => (drag.current = null)}
       onPointerCancel={() => (drag.current = null)}
       role="slider"
-      aria-label="Mix overview. Click to jump, drag the window to scroll."
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={Math.round(total)}
       aria-valuenow={Math.round(playhead ?? 0)}

@@ -4,6 +4,7 @@ import { getEntitlements } from "../lib/entitlements";
 import { estimateSize, formatBytes, formatDuration } from "../lib/format";
 import { DURATION_PRESETS, type Settings } from "../state/useSettings";
 import { Button, Field, Segmented, Slider, Switch, Tooltip } from "./ui";
+import { useI18n } from "../i18n";
 import "./ExportSettings.css";
 
 interface Props {
@@ -27,11 +28,13 @@ export const MIN_CUSTOM_MINUTES = 1;
 
 export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, fileName, onFileName, onChooseFolder, folderMissing, disabled, onDurationValidity, onCollapse, range, useRange, onUseRange }: Props) {
   const ent = getEntitlements();
+  const { t } = useI18n();
   const ids = { custom: useId(), name: useId(), bitrate: useId() };
   const [customText, setCustomText] = useState(String(settings.durationMinutes));
+  // Follow changes made elsewhere (presets, the TOTAL field) unless the user is typing here.
   useEffect(() => {
-    if (!settings.customDuration) setCustomText(String(settings.durationMinutes));
-  }, [settings.durationMinutes, settings.customDuration]);
+    if (document.activeElement?.id !== ids.custom) setCustomText(String(Math.round(settings.durationMinutes * 100) / 100));
+  }, [settings.durationMinutes, settings.customDuration, ids.custom]);
 
   const customNum = Number(customText);
   const customInvalid =
@@ -44,31 +47,31 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
   return (
     <section className="panel export-settings" aria-labelledby="export-settings-title">
       <div className="panel__head">
-        <h2 id="export-settings-title" className="panel__title">Export Settings</h2>
-        <Tooltip content="Collapse export settings">
-          <Button variant="ghost" size="sm" icon={<PanelRightClose size={15} />} aria-label="Collapse export settings" onClick={onCollapse} />
+        <h2 id="export-settings-title" className="panel__title">{t("exp.title")}</h2>
+        <Tooltip content={t("exp.collapse")}>
+          <Button variant="ghost" size="sm" icon={<PanelRightClose size={15} />} aria-label={t("exp.collapse")} onClick={onCollapse} />
         </Tooltip>
       </div>
       <div className="export-settings__body">
         <Field
-          label="Render"
-          tip={<>Drag on the timeline ruler (or press I and O at the playhead) to mark a range, then choose it here to export only that part.</>}
-          hint={!range ? "Whole mix. Select a range on the timeline ruler to export only part of it." : undefined}
+          label={t("exp.render")}
+          tip={t("exp.renderTip")}
+          hint={!range ? t("exp.renderHint") : undefined}
         >
           <Segmented
-            label="Render area"
+            label={t("exp.renderArea")}
             value={range && useRange ? "range" : "all"}
             onChange={(v) => onUseRange(v === "range")}
             options={[
-              { value: "all", label: "Whole mix", disabled },
-              { value: "range", label: range ? `Range ${formatDuration(range.from)}–${formatDuration(range.to)}` : "Range", disabled: disabled || !range },
+              { value: "all", label: t("exp.wholeMix"), disabled },
+              { value: "range", label: range ? t("exp.rangeLabel", { from: formatDuration(range.from), to: formatDuration(range.to) }) : t("arr.range"), disabled: disabled || !range },
             ]}
           />
         </Field>
 
         <fieldset className="field" disabled={disabled}>
-          <legend className="field__label">Target duration</legend>
-          <div className="chips" role="radiogroup" aria-label="Target duration">
+          <legend className="field__label">{t("exp.duration")}</legend>
+          <div className="chips" role="radiogroup" aria-label={t("exp.duration")}>
             {DURATION_PRESETS.map((m) => {
               const on = !settings.customDuration && settings.durationMinutes === m;
               return (
@@ -84,7 +87,7 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
                   }}
                 >
                   <span className="tnum">{m}</span>
-                  <span className="chip__unit">min</span>
+                  <span className="chip__unit">{t("exp.min")}</span>
                 </button>
               );
             })}
@@ -95,7 +98,7 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
               className={`chip chip--wide${settings.customDuration ? " is-active" : ""}`}
               onClick={() => update("customDuration", true)}
             >
-              Custom
+              {t("exp.custom")}
             </button>
           </div>
           {settings.customDuration && (
@@ -105,7 +108,7 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
                 className={`input input--num tnum${customInvalid ? " is-invalid" : ""}`}
                 inputMode="numeric"
                 value={customText}
-                aria-label="Custom duration in minutes"
+                aria-label={t("exp.customAria")}
                 aria-invalid={customInvalid}
                 autoFocus
                 onChange={(e) => {
@@ -115,47 +118,47 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
                   if (v && n >= MIN_CUSTOM_MINUTES && n <= ent.maxMixMinutes) update("durationMinutes", n);
                 }}
               />
-              <span className="custom-duration__unit">minutes</span>
+              <span className="custom-duration__unit">{t("exp.minutes")}</span>
               <span className="custom-duration__echo tnum">{!customInvalid && formatDuration(customNum * 60)}</span>
             </div>
           )}
           {customInvalid && (
             <div className="field__hint is-error" role="alert">
-              Enter a duration from {MIN_CUSTOM_MINUTES} to {ent.maxMixMinutes} minutes.
+              {t("exp.durationError", { min: MIN_CUSTOM_MINUTES, max: ent.maxMixMinutes })}
             </div>
           )}
         </fieldset>
 
         <Field
-          label="Crossfade"
+          label={t("exp.crossfade")}
           tip={
             <>
-              <strong>Equal-power crossfade.</strong> How long two tracks overlap at each transition, including the loop from the last track back to the first. 0 s gives hard cuts.
+              <strong>{t("arr.equalPower")}</strong> {t("exp.crossfadeTip")}
             </>
           }
           hint={
             clamped && shortestTrack ? (
-              <>Limited to {maxCrossfade} s — half of the shortest track (“{shortestTrack.name}”, {formatDuration(shortestTrack.duration)}).</>
+              <>{t("exp.crossfadeLimited", { max: maxCrossfade, name: shortestTrack.name, duration: formatDuration(shortestTrack.duration) })}</>
             ) : undefined
           }
         >
           <div className="slider-row">
             <Slider
-              label="Crossfade duration"
+              label={t("exp.crossfadeAria")}
               min={0}
               max={Math.max(1, Math.min(30, maxCrossfade))}
               value={xf}
-              valueText={`${xf} seconds`}
+              valueText={t("exp.seconds", { n: xf })}
               onChange={(v) => update("crossfade", v)}
               disabled={disabled || maxCrossfade === 0}
             />
-            <output className="slider-row__value tnum">{xf} s</output>
+            <output className="slider-row__value tnum">{t("exp.seconds", { n: xf })}</output>
           </div>
         </Field>
 
-        <Field label="Format">
+        <Field label={t("exp.format")}>
           <Segmented
-            label="Audio format"
+            label={t("exp.formatAria")}
             value={settings.format}
             onChange={(v) => update("format", v)}
             options={[
@@ -166,19 +169,19 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
         </Field>
 
         {settings.format === "mp3" ? (
-          <Field label="MP3 bitrate" htmlFor={ids.bitrate}>
+          <Field label={t("exp.bitrate")} htmlFor={ids.bitrate}>
             <select id={ids.bitrate} className="input select tnum" value={settings.mp3Bitrate} disabled={disabled} onChange={(e) => update("mp3Bitrate", Number(e.target.value))}>
               {ent.mp3Bitrates.map((b) => (
                 <option key={b} value={b}>
-                  {b} kbps{b === 320 ? " — best" : b === 192 ? " — balanced" : b === 128 ? " — smallest" : ""}
+                  {b} kbps{b === 320 ? ` — ${t("exp.best")}` : b === 192 ? ` — ${t("exp.balanced")}` : b === 128 ? ` — ${t("exp.smallest")}` : ""}
                 </option>
               ))}
             </select>
           </Field>
         ) : (
-          <Field label="WAV bit depth">
+          <Field label={t("exp.bitDepth")}>
             <Segmented
-              label="WAV bit depth"
+              label={t("exp.bitDepth")}
               value={String(settings.wavBitDepth) as "16" | "24"}
               onChange={(v) => update("wavBitDepth", Number(v) as 16 | 24)}
               options={[
@@ -191,37 +194,37 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
 
         <div className="field">
           <div className="field__label field__label--split">
-            <span id="fade-label">Final fade-out</span>
-            <Switch label="Final fade-out" checked={settings.fadeOutEnabled} onChange={(v) => update("fadeOutEnabled", v)} disabled={disabled} />
+            <span id="fade-label">{t("exp.fadeOut")}</span>
+            <Switch label={t("exp.fadeOut")} checked={settings.fadeOutEnabled} onChange={(v) => update("fadeOutEnabled", v)} disabled={disabled} />
           </div>
           {settings.fadeOutEnabled && (
             <div className="slider-row">
               <Slider
-                label="Fade-out length"
+                label={t("exp.fadeOutAria")}
                 min={2}
                 max={30}
                 value={settings.fadeOutSeconds}
-                valueText={`${settings.fadeOutSeconds} seconds`}
+                valueText={t("exp.seconds", { n: settings.fadeOutSeconds })}
                 onChange={(v) => update("fadeOutSeconds", v)}
                 disabled={disabled}
               />
-              <output className="slider-row__value tnum">{settings.fadeOutSeconds} s</output>
+              <output className="slider-row__value tnum">{t("exp.seconds", { n: settings.fadeOutSeconds })}</output>
             </div>
           )}
         </div>
 
-        <Field label="Destination folder" hint={folderMissing ? <span className="is-error">This folder no longer exists. Choose another one.</span> : undefined}>
+        <Field label={t("exp.folder")} hint={folderMissing ? <span className="is-error">{t("exp.folderMissing")}</span> : undefined}>
           <div className="folder-row">
             <span className={`folder-row__path${!settings.folder ? " is-empty" : ""}`} title={settings.folder ?? undefined}>
-              {settings.folder ?? "No folder selected"}
+              {settings.folder ?? t("exp.noFolder")}
             </span>
             <Button variant="secondary" size="sm" icon={<FolderOpen size={14} />} onClick={onChooseFolder} disabled={disabled}>
-              Change
+              {t("exp.change")}
             </Button>
           </div>
         </Field>
 
-        <Field label="File name" htmlFor={ids.name} hint={<span className="tnum">.{settings.format} · approx. {formatBytes(size)}</span>}>
+        <Field label={t("exp.fileName")} htmlFor={ids.name} hint={<span className="tnum">.{settings.format} · {t("exp.approx", { size: formatBytes(size) })}</span>}>
           <input
             id={ids.name}
             className="input"

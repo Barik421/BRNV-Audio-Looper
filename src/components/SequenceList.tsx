@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { trackColor } from "../lib/colors";
 import { formatDuration } from "../lib/format";
 import type { ArrangementItem, ReadyTrack } from "../lib/types";
+import { useI18n } from "../i18n";
 import { Button, Tooltip } from "./ui";
 
 const ROW_H = 32;
@@ -28,6 +29,7 @@ interface Props {
  * Windowed, so a 10-hour mix with thousands of plays stays cheap to render.
  */
 export function SequenceList({ items, tracksById, totalDuration, selectedTrackId, playhead, customOrder, modeLabel, onSeek, onEditOrder, onResetOrder }: Props) {
+  const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewH, setViewH] = useState(0);
@@ -98,33 +100,33 @@ export function SequenceList({ items, tracksById, totalDuration, selectedTrackId
   return (
     <div className="sequence">
       <div className="sequence__bar">
-        <span className="sequence__title">Play order</span>
+        <span className="sequence__title">{t("seq.title")}</span>
         {customOrder ? (
           <>
-            <span className="sequence__badge">Edited</span>
-            <Tooltip content={`Discard your edits and use ${modeLabel} again`}>
+            <span className="sequence__badge">{t("seq.edited")}</span>
+            <Tooltip content={t("seq.resetTip", { mode: modeLabel })}>
               <Button variant="ghost" size="sm" icon={<RotateCcw size={13} />} onClick={onResetOrder}>
-                Reset
+                {t("seq.reset")}
               </Button>
             </Tooltip>
           </>
         ) : (
-          <span className="sequence__sub">{modeLabel} · drag to reorder, × to remove</span>
+          <span className="sequence__sub">{t("seq.sub", { mode: modeLabel })}</span>
         )}
       </div>
       <div className="sequence__head" aria-hidden>
         <span />
         <span>#</span>
-        <span>Track</span>
-        <span className="sequence__num">Starts</span>
-        <span className="sequence__num">Ends</span>
+        <span>{t("seq.track")}</span>
+        <span className="sequence__num">{t("seq.starts")}</span>
+        <span className="sequence__num">{t("seq.ends")}</span>
         <span />
       </div>
-      <div ref={ref} className="sequence__body" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} role="list" aria-label="Play order">
+      <div ref={ref} className="sequence__body" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} role="list" aria-label={t("seq.list")}>
         <div style={{ height: visible.length * ROW_H, position: "relative" }}>
           {visible.slice(first, last).map((it) => {
             const i = it.index;
-            const t = tracksById.get(it.trackId);
+            const tr = tracksById.get(it.trackId);
             const dim = selectedTrackId !== null && selectedTrackId !== it.trackId;
             let offset = 0;
             if (drag) {
@@ -139,13 +141,13 @@ export function SequenceList({ items, tracksById, totalDuration, selectedTrackId
                 className={`sequence__row${dim ? " is-dim" : ""}${i === current ? " is-current" : ""}${drag?.from === i ? " is-lifted" : ""}`}
                 style={{ transform: `translateY(${i * ROW_H + offset}px)` }}
                 onClick={() => onSeek(it.start)}
-                title="Click to move the playhead here"
+                title={t("seq.rowTitle")}
               >
                 <button
                   type="button"
                   className="sequence__handle"
                   data-seq-handle={i}
-                  aria-label={`Move play ${i + 1}, ${t?.fileName}. Arrow keys move, Delete removes.`}
+                  aria-label={t("seq.moveAria", { n: i + 1, name: tr?.fileName ?? "" })}
                   onPointerDown={(e) => onDown(e, i)}
                   onPointerMove={onMove}
                   onPointerUp={onUp}
@@ -157,15 +159,15 @@ export function SequenceList({ items, tracksById, totalDuration, selectedTrackId
                 </button>
                 <span className="sequence__idx tnum">{i + 1}</span>
                 <span className="sequence__track">
-                  <span className="dot" style={{ background: trackColor(t?.colorIndex ?? 0) }} />
-                  <span className="sequence__name">{t?.fileName}</span>
+                  <span className="dot" style={{ background: trackColor(tr?.colorIndex ?? 0) }} />
+                  <span className="sequence__name">{tr?.fileName}</span>
                 </span>
                 <span className="sequence__num tnum">{formatDuration(it.start)}</span>
                 <span className="sequence__num tnum">{formatDuration(Math.min(it.end, totalDuration))}</span>
                 <button
                   type="button"
                   className="sequence__remove"
-                  aria-label={`Remove play ${i + 1} from the mix`}
+                  aria-label={t("seq.removeAria", { n: i + 1 })}
                   disabled={visible.length <= 1}
                   onClick={(e) => {
                     e.stopPropagation();
