@@ -1,6 +1,6 @@
 import { AlertCircle, CheckCircle2, FileText, X } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { LANGUAGE_NAMES, useI18n, type LanguageSetting } from "../i18n";
+import { LANGS, LANGUAGE_NAMES, systemLanguage, useI18n, type LanguageSetting } from "../i18n";
 import type { EngineStatus } from "../lib/types";
 import type { Settings } from "../state/useSettings";
 import { AppIcon } from "./AppIcon";
@@ -36,17 +36,22 @@ export function SettingsDialog({ open, onClose, settings, update, onReset, engin
         <Button variant="ghost" size="sm" icon={<X size={15} />} aria-label={t("set.close")} onClick={onClose} />
       </div>
       <div className="dialog__body">
-        <Field label={t("set.language")}>
-          <Segmented<LanguageSetting>
-            label={t("set.language")}
+        <Field label={t("set.language")} htmlFor="lang-select">
+          <select
+            id="lang-select"
+            className="input select"
             value={settings.language}
-            onChange={(v) => update("language", v)}
-            options={[
-              { value: "system", label: t("set.languageSystem") },
-              { value: "uk", label: LANGUAGE_NAMES.uk },
-              { value: "en", label: LANGUAGE_NAMES.en },
-            ]}
-          />
+            onChange={(e) => update("language", e.target.value as LanguageSetting)}
+          >
+            <option value="system">
+              {t("set.languageSystem")} — {LANGUAGE_NAMES[systemLanguage()]}
+            </option>
+            {LANGS.map((l) => (
+              <option key={l} value={l}>
+                {LANGUAGE_NAMES[l]}
+              </option>
+            ))}
+          </select>
         </Field>
 
         <Field label={t("set.sampleRate")} hint={t("set.sampleRateHint")}>

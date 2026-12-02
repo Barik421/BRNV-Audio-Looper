@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildArrangement, maxCrossfadeFor, orderGenerator, rangeSpec, transitionPreviewSpec } from "./arrangement";
+import { buildArrangement, dbToGain, linkUnits, maxCrossfadeFor, orderGenerator, rangeSpec, trackDuration, transitionPreviewSpec, type MixOptions } from "./arrangement";
 import type { ReadyTrack } from "./types";
 
 function track(id: string, duration: number): ReadyTrack {
@@ -8,6 +8,7 @@ function track(id: string, duration: number): ReadyTrack {
     path: `C:/music/${id}.mp3`,
     fileName: `${id}.mp3`,
     colorIndex: 0,
+    gainDb: 0,
     status: "ready",
     info: { path: `C:/music/${id}.mp3`, fileName: `${id}.mp3`, format: "MP3", codec: "mp3", duration, sampleRate: 44100, channels: 2, bitRate: 320000, sizeBytes: 1 },
   };
@@ -94,21 +95,21 @@ describe("rangeSpec", () => {
   const byId = new Map(tracks.map((t) => [t.id, t]));
   // a 0–10, b 8–20, c 18–27, a 25–35 …
   const arr = buildArrangement(tracks, "sequential", 1, 2, 60);
-  const opts = { fadeOut: 4, sampleRate: 44100 };
+  const opts: MixOptions = { fadeOut: 4, fadeIn: 0, sampleRate: 44100, masterGainDb: 0, matchLoudness: false };
 
   it("starts inside a crossfade from the outgoing track with a full tail", () => {
     const s = rangeSpec(arr, byId, 9, 29, opts);
-    expect(s.segments.map((x) => x.path)).toEqual([byId.get("a")!.path, byId.get("b")!.path, byId.get("c")!.path, byId.get("a")!.path]);
-    expect(s.segments[0].start).toBe(8);
-    expect(s.skip).toBe(1);
+    expect(s.layers[0].segments.map((x) => x.path)).toEqual([byId.get("a")!.path, byId.get("b")!.path, byId.get("c")!.path, byId.get("a")!.path]);
+    expect(s.layers[0].segments[0].start).toBe(8);
+    expect(s.layers[0].skip).toBe(1);
     expect(s).toMatchObject({ totalDuration: 20, timelineOffset: 9, timelineTotal: 60 });
   });
 
   it("starts mid-track without skipping", () => {
     const s = rangeSpec(arr, byId, 12.5, 15, opts);
-    expect(s.segments).toHaveLength(1);
-    expect(s.segments[0]).toMatchObject({ path: byId.get("b")!.path, start: 4.5 });
-    expect(s.skip).toBe(0);
+    expect(s.layers[0].segments).toHaveLength(1);
+    expect(s.layers[0].segments[0]).toMatchObject({ path: byId.get("b")!.path, start: 4.5 });
+    expect(s.layers[0].skip).toBe(0);
   });
 
   it("clamps to the mix", () => {
@@ -118,14 +119,59 @@ describe("rangeSpec", () => {
 });
 
 describe("transitionPreviewSpec", () => {
-  it("renders lead-in, the full crossfade and a tail", () => {
+  it("renders the crossfade with a lead-in and tail, via the same range logic", () => {
     const tracks = [track("a", 180), track("b", 240)];
     const byId = new Map(tracks.map((t) => [t.id, t]));
     const arr = buildArrangement(tracks, "sequential", 1, 10, 3600);
-    const { spec, timelineStart } = transitionPreviewSpec(arr, arr.transitions[0], byId, 44100);
-    expect(spec.segments[0].start).toBe(164);
-    expect(spec.segments[1].duration).toBe(16);
-    expect(spec.totalDuration).toBe(22); // 16 s of A + 16 s of B - 10 s overlap
+    const opts: MixOptions = { fadeOut: 0, fadeIn: 0, sampleRate: 44100, masterGainDb: 0, matchLoudness: false };
+    const { spec, timelineStart } = transitionPreviewSpec(arr, arr.transitions[0], byId, opts);
+    // Transition 170–180 s: preview 164–186 s.
     expect(timelineStart).toBe(164);
+    expect(spec.totalDuration).toBe(22);
+    expect(spec.layers[0].segments.map((s) => s.path)).toEqual([byId.get("a")!.path, byId.get("b")!.path]);
+    expect(spec.layers[0].segments[0].start).toBe(164);
+  });
+});
+
+describe("links, cuts, gain and background layer", () => {
+  it("keeps linked tracks together in shuffles", () => {
+    const tracks = [track("intro", 60), track("main", 120), track("x", 90), track("y", 90)];
+    tracks[0].linkNext = true;
+    expect(linkUnits(tracks)).toEqual([[0, 1], [2], [3]]);
+    for (let seed = 0; seed < 50; seed++) {
+      const arr = buildArrangement(tracks, "smart", seed, 5, 3600);
+      const ids = arr.items.map((i) => i.trackId);
+      ids.forEach((id, k) => {
+        if (id === "intro" && k + 1 < ids.length) expect(ids[k + 1]).toBe("main");
+        if (id === "main") expect(ids[k - 1]).toBe("intro");
+      });
+    }
+  });
+
+  it("uses the edited length of a cut track", () => {
+    const t = track("c", 100);
+    t.keep = [[0, 20], [50, 80]];
+    expect(trackDuration(t)).toBeCloseTo(50 - 0.03);
+    const arr = buildArrangement([t], "sequential", 1, 0, 120);
+    expect(arr.items[0].duration).toBeCloseTo(49.97);
+  });
+
+  it("passes gains, cuts and the background layer to the engine", () => {
+    const a = track("a", 100);
+    a.gainDb = -6;
+    a.loudness = -20;
+    a.keep = [[0, 30], [40, 100]];
+    const bedTrack = track("rain", 50);
+    const byId = new Map([[a.id, a]]);
+    const arr = buildArrangement([a], "sequential", 1, 5, 300);
+    const s = rangeSpec(arr, byId, 0, 300, { fadeIn: 3, fadeOut: 5, sampleRate: 48000, masterGainDb: 3, matchLoudness: true, bed: { track: bedTrack, gainDb: -12, crossfade: 4 } });
+    // -6 dB plus +6 dB loudness match (-20 → -14) = 0 dB.
+    expect(s.layers[0].segments[0].gain).toBeCloseTo(1);
+    expect(s.layers[0].segments[0].keep).toEqual([[0, 30], [40, 100]]);
+    expect(s.layers).toHaveLength(2);
+    expect(s.layers[1].gain).toBeCloseTo(dbToGain(-12));
+    expect(s.layers[1].crossfade).toBe(4);
+    expect(s.masterGain).toBeCloseTo(dbToGain(3));
+    expect(s).toMatchObject({ fadeIn: 3, fadeOut: 5 });
   });
 });

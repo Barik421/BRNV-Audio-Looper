@@ -66,6 +66,31 @@ pub fn probe(path: &str) -> Result<AudioInfo, String> {
     })
 }
 
+/// Integrated loudness (EBU R128 / LUFS) of the whole file, used to match the
+/// perceived volume of tracks. Returns None for silence.
+pub fn loudness(path: &str) -> Result<Option<f64>, String> {
+    let out = command(Tool::Ffmpeg)?
+        .args(["-nostdin", "-hide_banner", "-nostats", "-i"])
+        .arg(path)
+        .args(["-map", "0:a:0", "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start FFmpeg: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    Ok(parse_integrated_loudness(&text))
+}
+
+/// Finds "I: -14.2 LUFS" in the ebur128 summary.
+pub fn parse_integrated_loudness(text: &str) -> Option<f64> {
+    let summary = text.rsplit("Summary:").next()?;
+    summary.lines().find_map(|l| {
+        let l = l.trim();
+        let v = l.strip_prefix("I:")?.trim().strip_suffix("LUFS")?.trim();
+        v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > -70.0)
+    })
+}
+
 /// Returns `buckets` peak values in 0..=1, computed from a low-rate mono decode.
 /// Cheap enough for multi-minute files and independent of output mix length.
 pub fn waveform(path: &str, buckets: usize) -> Result<Vec<f32>, String> {
@@ -99,4 +124,15 @@ pub fn waveform(path: &str, buckets: usize) -> Result<Vec<f32>, String> {
     }
     // Normalise per track so quiet files still show a readable shape.
     Ok(peaks.into_iter().map(|p| ((p as f32 / max_all as f32) * 1000.0).round() / 1000.0).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parses_ebur128_summary() {
+        let text = "[Parsed_ebur128_0 @ 0x1] Summary:\n\n  Integrated loudness:\n    I:         -16.4 LUFS\n    Threshold: -26.6 LUFS\n";
+        assert_eq!(super::parse_integrated_loudness(text), Some(-16.4));
+        assert_eq!(super::parse_integrated_loudness("Summary:\n    I:         -inf LUFS\n"), None);
+        assert_eq!(super::parse_integrated_loudness("nothing"), None);
+    }
 }

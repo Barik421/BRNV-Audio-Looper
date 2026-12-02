@@ -1,8 +1,14 @@
-import type { Arrangement, ArrangementItem, MixSpec, PlaybackMode, ReadyTrack, Segment, Transition } from "./types";
+import type { Arrangement, ArrangementItem, Layer, MixSpec, PlaybackMode, ReadyTrack, Segment, Transition } from "./types";
 
 /** Hard cap so tiny tracks + long mixes can never freeze the UI. */
 export const MAX_ITEMS = 20_000;
 export const MAX_CROSSFADE = 30;
+/** Crossfade at cut points inside an edited track (must match the Rust engine). */
+export const EDIT_CROSSFADE = 0.03;
+/** Loudness target for "match loudness" (streaming-platform standard). */
+export const LOUDNESS_TARGET = -14;
+/** Loudness matching never changes a track by more than this. */
+const MAX_LOUDNESS_ADJUST = 12;
 
 /** Small, fast, seedable PRNG (mulberry32). Same seed = same arrangement. */
 export function createRng(seed: number): () => number {
@@ -20,12 +26,30 @@ export function newSeed(): number {
   return Math.floor(Math.random() * 2 ** 32);
 }
 
+export const dbToGain = (db: number) => Math.pow(10, db / 20);
+
+/** Playable length of a track after trimming/cutting. */
+export function trackDuration(t: ReadyTrack): number {
+  const keep = t.keep?.filter(([a, b]) => b > a);
+  if (!keep || keep.length === 0) return t.info.duration;
+  return keep.reduce((s, [a, b]) => s + (b - a), 0) - (keep.length - 1) * EDIT_CROSSFADE;
+}
+
+/** Track volume in dB including optional loudness matching. */
+export function trackGainDb(t: ReadyTrack, matchLoudness: boolean): number {
+  let db = t.gainDb ?? 0;
+  if (matchLoudness && t.loudness != null) {
+    db += Math.max(-MAX_LOUDNESS_ADJUST, Math.min(MAX_LOUDNESS_ADJUST, LOUDNESS_TARGET - t.loudness));
+  }
+  return db;
+}
+
 /**
- * Yields track indexes forever according to the playback mode.
+ * Yields unit indexes forever according to the playback mode.
  * - sequential: 0,1,2,…,n-1,0,1,…
  * - random:     independent uniform picks (repeats possible)
- * - smart:      shuffled "bags"; every track plays once per round and the same
- *               track never plays twice in a row (also across round boundaries).
+ * - smart:      shuffled "bags"; every unit plays once per round and the same
+ *               unit never plays twice in a row (also across round boundaries).
  */
 export function* orderGenerator(n: number, mode: PlaybackMode, seed: number): Generator<number> {
   if (n <= 0) return;
@@ -54,17 +78,34 @@ export function* orderGenerator(n: number, mode: PlaybackMode, seed: number): Ge
   }
 }
 
+/**
+ * Groups linked tracks: a track with `linkNext` always plays right before the
+ * next one in the library, so shuffles treat the chain as one unit.
+ */
+export function linkUnits(tracks: ReadyTrack[]): number[][] {
+  const units: number[][] = [];
+  let cur: number[] = [];
+  tracks.forEach((t, i) => {
+    cur.push(i);
+    if (!t.linkNext || i === tracks.length - 1) {
+      units.push(cur);
+      cur = [];
+    }
+  });
+  return units;
+}
+
 /** Largest usable crossfade for a set of tracks (half the shortest track, max 30 s). */
 export function maxCrossfadeFor(tracks: ReadyTrack[]): number {
   if (tracks.length === 0) return MAX_CROSSFADE;
-  const shortest = Math.min(...tracks.map((t) => t.info.duration));
+  const shortest = Math.min(...tracks.map(trackDuration));
   return Math.max(0, Math.min(MAX_CROSSFADE, Math.floor(shortest / 2)));
 }
 
 /**
  * Builds the timeline. With `customOrder` (a list of track ids edited by the
  * user) that order is used and repeated as needed to fill the duration;
- * otherwise the playback mode decides the order.
+ * otherwise the playback mode decides the order of link units.
  */
 export function buildArrangement(
   tracks: ReadyTrack[],
@@ -82,16 +123,20 @@ export function buildArrangement(
   if (tracks.length === 0 || targetSeconds <= 0) {
     return { items, transitions, totalDuration: Math.max(0, targetSeconds), crossfade: xf };
   }
+  const units = linkUnits(tracks);
   const gen: Iterator<number> =
     order.length > 0
       ? (function* () {
           for (let i = 0; ; i++) yield byId.get(order[i % order.length])!;
         })()
-      : orderGenerator(tracks.length, mode, seed);
+      : (function* () {
+          const unitGen = orderGenerator(units.length, mode, seed);
+          for (;;) yield* units[unitGen.next().value as number];
+        })();
   let t = 0;
   while (items.length < MAX_ITEMS) {
     const track = tracks[gen.next().value as number];
-    const duration = track.info.duration;
+    const duration = trackDuration(track);
     const item: ArrangementItem = { index: items.length, trackId: track.id, start: t, end: t + duration, duration };
     const prev = items[items.length - 1];
     if (prev) {
@@ -104,42 +149,39 @@ export function buildArrangement(
   return { items, transitions, totalDuration: targetSeconds, crossfade: xf };
 }
 
-export function mixSpecFor(
-  arrangement: Arrangement,
-  tracksById: Map<string, ReadyTrack>,
-  opts: { fadeOut: number; sampleRate: number },
-): MixSpec {
-  return {
-    segments: arrangement.items.map((it) => ({ path: tracksById.get(it.trackId)!.path })),
-    crossfade: arrangement.crossfade,
-    totalDuration: arrangement.totalDuration,
-    fadeIn: 0,
-    fadeOut: Math.min(opts.fadeOut, arrangement.totalDuration / 2),
-    sampleRate: opts.sampleRate,
-  };
+export interface BedLayer {
+  track: ReadyTrack;
+  gainDb: number;
+  /** Crossfade used when the background track loops. */
+  crossfade: number;
+}
+
+export interface MixOptions {
+  sampleRate: number;
+  fadeIn: number;
+  fadeOut: number;
+  masterGainDb: number;
+  matchLoudness: boolean;
+  bed?: BedLayer | null;
+}
+
+function segmentFor(t: ReadyTrack, matchLoudness: boolean, start?: number): Segment {
+  const s: Segment = { path: t.path, gain: round6(dbToGain(trackGainDb(t, matchLoudness))) };
+  if (t.keep && t.keep.length) s.keep = t.keep;
+  if (start) s.start = round6(start);
+  return s;
 }
 
 /**
- * A span [from, to) of the mix as its own render job (player chunks and
- * "export selected range"). Output is sample-identical to that span of the
- * full mix: if `from` falls inside a crossfade, rendering starts at the
- * outgoing track early enough to rebuild the whole overlap, and the lead-in is
- * skipped. Master fades stay anchored to the full mix.
+ * One layer's share of the span [from, to). If `from` falls inside a
+ * crossfade, rendering starts at the outgoing track early enough to rebuild the
+ * whole overlap and the lead-in is skipped, so the output is sample-identical
+ * to that span of the full mix.
  */
-export function rangeSpec(
-  arrangement: Arrangement,
-  tracksById: Map<string, ReadyTrack>,
-  from: number,
-  to: number,
-  opts: { fadeOut: number; sampleRate: number },
-): MixSpec {
-  const { items, crossfade: xf, totalDuration } = arrangement;
-  from = Math.max(0, Math.min(from, totalDuration));
-  to = Math.max(from, Math.min(to, totalDuration));
-  // Last item that has started at `from`.
+function layerRange(arrangement: Arrangement, tracksById: Map<string, ReadyTrack>, from: number, to: number, matchLoudness: boolean): Layer {
+  const { items, crossfade: xf } = arrangement;
   let j = 0;
   while (j + 1 < items.length && items[j + 1].start <= from) j++;
-  // Inside the overlap with the previous item? Start from the outgoing one.
   if (j > 0 && from < items[j - 1].end) j--;
   const it = items[j];
   const hasNext = j + 1 < items.length;
@@ -148,20 +190,44 @@ export function rangeSpec(
   // the whole tail is rendered so the next crossfade is exact.
   if (hasNext && it.duration - segStart < xf) segStart = Math.max(0, it.duration - xf);
   const skip = from - it.start - segStart;
-  const segments: Segment[] = [{ path: tracksById.get(it.trackId)!.path, start: round6(segStart) }];
+  const segments: Segment[] = [segmentFor(tracksById.get(it.trackId)!, matchLoudness, segStart)];
   for (let k = j + 1; k < items.length && items[k].start < to; k++) {
-    segments.push({ path: tracksById.get(items[k].trackId)!.path });
+    segments.push(segmentFor(tracksById.get(items[k].trackId)!, matchLoudness));
   }
+  return { segments, crossfade: xf, skip: round6(skip) };
+}
+
+/** The background layer laid out over the whole mix (looped with its own crossfade). */
+export function bedArrangement(bed: BedLayer, totalSeconds: number): Arrangement {
+  return buildArrangement([bed.track], "sequential", 0, bed.crossfade, totalSeconds);
+}
+
+/**
+ * Render job for the span [from, to) of the mix: player chunks, previews and
+ * exports all go through this, so they always match each other.
+ */
+export function rangeSpec(arrangement: Arrangement, tracksById: Map<string, ReadyTrack>, from: number, to: number, opts: MixOptions): MixSpec {
+  const { totalDuration } = arrangement;
+  from = Math.max(0, Math.min(from, totalDuration));
+  to = Math.max(from, Math.min(to, totalDuration));
+  const layers: Layer[] = [layerRange(arrangement, tracksById, from, to, opts.matchLoudness)];
+  if (opts.bed) {
+    const bedArr = bedArrangement(opts.bed, totalDuration);
+    const bedLayer = layerRange(bedArr, new Map([[opts.bed.track.id, opts.bed.track]]), from, to, opts.matchLoudness);
+    bedLayer.gain = round6(dbToGain(opts.bed.gainDb));
+    layers.push(bedLayer);
+  }
+  const fadeIn = Math.max(0, Math.min(opts.fadeIn, totalDuration / 2));
+  const fadeOut = Math.max(0, Math.min(opts.fadeOut, totalDuration / 2));
   return {
-    segments,
-    crossfade: xf,
+    layers,
     totalDuration: round6(to - from),
-    fadeIn: 0,
-    fadeOut: Math.min(opts.fadeOut, totalDuration / 2),
+    fadeIn,
+    fadeOut,
     sampleRate: opts.sampleRate,
-    skip: round6(skip),
     timelineOffset: round6(from),
     timelineTotal: totalDuration,
+    masterGain: round6(dbToGain(opts.masterGainDb)),
   };
 }
 
@@ -181,26 +247,9 @@ export function transitionPreviewSpec(
   arrangement: Arrangement,
   transition: Transition,
   tracksById: Map<string, ReadyTrack>,
-  sampleRate: number,
+  opts: MixOptions,
 ): TransitionPreview {
-  const a = arrangement.items[transition.index - 1];
-  const b = arrangement.items[transition.index];
-  const xf = arrangement.crossfade;
-  const aStart = Math.max(0, a.duration - xf - PREVIEW_LEAD);
-  const bLen = Math.min(b.duration, xf + PREVIEW_TAIL);
-  const total = a.duration - aStart + bLen - xf;
-  return {
-    spec: {
-      segments: [
-        { path: tracksById.get(a.trackId)!.path, start: aStart },
-        { path: tracksById.get(b.trackId)!.path, start: 0, duration: bLen },
-      ],
-      crossfade: xf,
-      totalDuration: Math.round(total * 1000) / 1000,
-      fadeIn: 0,
-      fadeOut: 0,
-      sampleRate,
-    },
-    timelineStart: a.start + aStart,
-  };
+  const from = Math.max(0, transition.start - PREVIEW_LEAD);
+  const to = Math.min(arrangement.totalDuration, transition.end + PREVIEW_TAIL);
+  return { spec: rangeSpec(arrangement, tracksById, from, to, opts), timelineStart: from };
 }

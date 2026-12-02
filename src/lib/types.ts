@@ -23,6 +23,14 @@ export interface Track {
   info?: AudioInfo;
   /** Downsampled peaks 0..1; undefined while loading. */
   peaks?: number[];
+  /** Per-track volume, dB. */
+  gainDb: number;
+  /** Integrated loudness (LUFS), measured after import; null = silent/unknown. */
+  loudness?: number | null;
+  /** Parts of the file to keep (file seconds) after trimming or cutting. */
+  keep?: [number, number][] | null;
+  /** Always play together with the next track in the library. */
+  linkNext?: boolean;
 }
 
 export interface ReadyTrack extends Track {
@@ -65,21 +73,32 @@ export interface Segment {
   path: string;
   start?: number;
   duration?: number | null;
+  /** Linear gain. */
+  gain?: number;
+  keep?: [number, number][] | null;
+}
+
+export interface Layer {
+  segments: Segment[];
+  crossfade: number;
+  /** Seconds of this layer to drop at the start (range starting mid-crossfade). */
+  skip?: number;
+  gain?: number;
 }
 
 export interface MixSpec {
-  segments: Segment[];
-  crossfade: number;
+  /** Layer 0 is the main sequence; others play underneath it. */
+  layers: Layer[];
   totalDuration: number;
   fadeIn?: number;
   fadeOut?: number;
   sampleRate: number;
-  /** Seconds of rendered audio to drop at the start (range starting mid-crossfade). */
-  skip?: number;
   /** Position of this output on the full mix timeline (seconds). */
   timelineOffset?: number;
   /** Full mix length, so master fades land in the right place for a range. */
   timelineTotal?: number;
+  /** Linear master gain. */
+  masterGain?: number;
 }
 
 export type Encoding = { kind: "mp3"; bitrate: number } | { kind: "wav"; bitDepth: number };

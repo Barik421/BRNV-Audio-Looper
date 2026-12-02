@@ -1,4 +1,6 @@
-import { AudioLines, ClipboardPaste, GripVertical, PanelLeftClose, Pause, Play, Plus, Trash2, Upload } from "lucide-react";
+import { AudioLines, ClipboardPaste, GripVertical, Link2, Link2Off, PanelLeftClose, Pause, Play, Plus, Scissors, Trash2, Upload } from "lucide-react";
+import { trackDuration } from "../lib/arrangement";
+import type { ReadyTrack } from "../lib/types";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { trackColor } from "../lib/colors";
 import { formatDuration } from "../lib/format";
@@ -25,6 +27,8 @@ interface Props {
   onMove: (from: number, to: number) => void;
   onPlay: (track: Track) => void;
   onStop: () => void;
+  onEdit: (id: string) => void;
+  onToggleLink: (id: string) => void;
   onPaste: () => void;
   onCollapse: () => void;
 }
@@ -90,7 +94,7 @@ function EmptyLibrary({ dragActive, disabled, onAdd }: { dragActive: boolean; di
   );
 }
 
-function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop }: Props) {
+function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop, onEdit, onToggleLink }: Props) {
   const { t: tr } = useI18n();
   const [drag, setDrag] = useState<{ id: string; from: number; dy: number } | null>(null);
   const startY = useRef(0);
@@ -147,7 +151,8 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
         return (
           <li
             key={t.id}
-            className={`track${selected ? " is-selected" : ""}${drag?.id === t.id ? " is-lifted" : ""}${t.status === "loading" ? " is-loading" : ""}`}
+            className={`track${selected ? " is-selected" : ""}${drag?.id === t.id ? " is-lifted" : ""}${t.status === "loading" ? " is-loading" : ""}${t.linkNext && i < tracks.length - 1 ? " is-linked" : ""}`}
+            onDoubleClick={() => t.status === "ready" && onEdit(t.id)}
             style={{ transform: offset ? `translateY(${offset}px)` : undefined, ["--track" as string]: color }}
             onClick={() => onSelect(selected ? null : t.id)}
           >
@@ -178,12 +183,31 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
                 <div className="track__meta tnum">
                   <span>{formatDuration(t.info.duration)}</span>
                   <span className="track__badge">{t.info.format}</span>
+                  {t.keep && t.keep.length > 0 && (
+                    <span className="track__badge track__badge--edit" title={tr("lib.edited")}>
+                      <Scissors size={9} /> {formatDuration(trackDuration(t as ReadyTrack))}
+                    </span>
+                  )}
+                  {t.gainDb !== 0 && <span className="track__badge track__badge--gain">{t.gainDb > 0 ? "+" : ""}{t.gainDb} dB</span>}
                   {t.info.sampleRate > 0 && <span className="track__rate">{(t.info.sampleRate / 1000).toFixed(1).replace(/\.0$/, "")} kHz</span>}
                 </div>
               )}
               <MiniWaveform peaks={t.peaks} color={color} progress={progress} />
             </div>
             <div className="track__actions">
+              <Tooltip content={tr("lib.edit")}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Scissors size={13} />}
+                  aria-label={tr("lib.editNamed", { name: t.fileName })}
+                  disabled={t.status !== "ready"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEdit(t.id);
+                  }}
+                />
+              </Tooltip>
               <Tooltip content={playing ? tr("lib.stop") : tr("lib.playTrack")}>
                 <Button
                   variant="ghost"
@@ -199,6 +223,22 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
                   }}
                 />
               </Tooltip>
+              {i < tracks.length - 1 && (
+                <Tooltip content={t.linkNext ? tr("lib.unlink") : tr("lib.link")}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={`track__link${t.linkNext ? " is-on" : ""}`}
+                    icon={t.linkNext ? <Link2 size={13} /> : <Link2Off size={13} />}
+                    aria-label={t.linkNext ? tr("lib.unlink") : tr("lib.link")}
+                    aria-pressed={!!t.linkNext}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleLink(t.id);
+                    }}
+                  />
+                </Tooltip>
+              )}
               <Tooltip content={tr("lib.remove")}>
                 <Button
                   variant="ghost"

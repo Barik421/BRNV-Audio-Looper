@@ -262,3 +262,31 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
   .mode-bar .segmented__opt svg { display: none; }
   .mode-bar__title { display: none; }
 }
+
+/* ---------- Track editor ---------- */
+.dialog--wide { width: min(880px, calc(100vw - 48px)); }
+.editor__title { display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor__stats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: var(--text-2); font-size: var(--fs-small); }
+.editor__edited { color: var(--text-1); font-weight: 600; }
+.editor__sel { margin-left: auto; color: var(--accent-hover); }
+.editor__wave { display: block; width: 100%; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-0); cursor: text; touch-action: none; }
+.editor__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.editor__spacer { flex: 1; }
+
+/* ---------- Arrangement head / background layer ---------- */
+.arrangement__head-right { display: flex; align-items: center; gap: 8px; }
+.bed-bar {
+  display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 8px var(--s-2) 0; padding: 4px 8px 4px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-0); font-size: var(--fs-small);
+}
+.bed-bar__icon { flex: none; color: var(--text-3); }
+.bed-bar__label { flex: none; color: var(--text-2); font-weight: 600; }
+.bed-bar__name { min-width: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; white-space: nowrap; }
+.bed-bar__hint { flex: 1; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
+.bed-bar__gain { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 120px; max-width: 280px; margin-left: auto; }
+.bed-bar__gain output { flex: none; min-width: 48px; color: var(--text-1); text-align: right; }
+
+/* ---------- Maximized arrangement ---------- */
+.app.is-maximized .workspace__main { padding: 12px; }
+/* Maximized: only the arrangement column exists. */
+.app.is-maximized .workspace > :not(.workspace__main) { display: none; }

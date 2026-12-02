@@ -163,3 +163,21 @@
   .library .panel__head .btn--secondary span { display: none; }
   .library .panel__head .btn--secondary { width: 28px; padding: 0; }
 }
+
+/* Linked tracks: a connector joins the row to the next one. */
+.track.is-linked::after {
+  content: "";
+  position: absolute;
+  left: 33px;
+  bottom: -6px;
+  width: 3px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--track);
+  opacity: 0.8;
+}
+.track__link { opacity: 0.55; }
+.track__link.is-on { opacity: 1; color: var(--accent-hover) !important; }
+.track:hover .track__link { opacity: 1; }
+.track__badge--edit, .track__badge--gain { display: inline-flex; align-items: center; gap: 3px; color: var(--warning); border-color: rgba(227, 168, 87, 0.45); }
+.track__badge--gain { color: var(--accent-hover); border-color: rgba(112, 184, 255, 0.4); }

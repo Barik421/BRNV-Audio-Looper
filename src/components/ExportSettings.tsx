@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { getEntitlements } from "../lib/entitlements";
 import { estimateSize, formatBytes, formatDuration } from "../lib/format";
 import { DURATION_PRESETS, type Settings } from "../state/useSettings";
-import { Button, Field, Segmented, Slider, Switch, Tooltip } from "./ui";
+import { Button, Field, InfoTip, Segmented, Slider, Switch, Tooltip } from "./ui";
 import { useI18n } from "../i18n";
 import "./ExportSettings.css";
 
@@ -156,6 +156,34 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
           </div>
         </Field>
 
+        <div className="field">
+          <div className="field__label">
+            <span>{t("exp.volume")}</span>
+            <InfoTip label={t("exp.volume")}>{t("exp.volumeTip")}</InfoTip>
+          </div>
+          <div className="slider-row">
+            <Slider
+              label={t("exp.masterVolume")}
+              min={-12}
+              max={12}
+              step={0.5}
+              value={settings.masterGainDb}
+              valueText={`${settings.masterGainDb} dB`}
+              onChange={(v) => update("masterGainDb", v)}
+              disabled={disabled}
+            />
+            <output className="slider-row__value tnum">
+              {settings.masterGainDb > 0 ? "+" : ""}
+              {settings.masterGainDb} dB
+            </output>
+          </div>
+          <div className="field__label field__label--split">
+            <span>{t("exp.matchLoudness")}</span>
+            <Switch label={t("exp.matchLoudness")} checked={settings.matchLoudness} onChange={(v) => update("matchLoudness", v)} disabled={disabled} />
+          </div>
+          <div className="field__hint">{t("exp.matchLoudnessHint")}</div>
+        </div>
+
         <Field label={t("exp.format")}>
           <Segmented
             label={t("exp.formatAria")}
@@ -192,6 +220,21 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
           </Field>
         )}
 
+        <Field label={t("exp.fadeIn")} hint={t("exp.fadeHint")}>
+          <div className="slider-row">
+            <Slider
+              label={t("exp.fadeIn")}
+              min={0}
+              max={60}
+              value={settings.fadeInSeconds}
+              valueText={t("exp.seconds", { n: settings.fadeInSeconds })}
+              onChange={(v) => update("fadeInSeconds", v)}
+              disabled={disabled}
+            />
+            <output className="slider-row__value tnum">{t("exp.seconds", { n: settings.fadeInSeconds })}</output>
+          </div>
+        </Field>
+
         <div className="field">
           <div className="field__label field__label--split">
             <span id="fade-label">{t("exp.fadeOut")}</span>
@@ -202,7 +245,7 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
               <Slider
                 label={t("exp.fadeOutAria")}
                 min={2}
-                max={30}
+                max={60}
                 value={settings.fadeOutSeconds}
                 valueText={t("exp.seconds", { n: settings.fadeOutSeconds })}
                 onChange={(v) => update("fadeOutSeconds", v)}

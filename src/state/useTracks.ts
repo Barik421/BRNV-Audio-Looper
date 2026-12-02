@@ -42,6 +42,7 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
         fileName: path.split(/[\\/]/).pop() ?? path,
         colorIndex: colorCursor.current++ % TRACK_COLORS.length,
         status: "loading",
+        gainDb: 0,
       }));
       setTracks((ts) => [...ts, ...fresh].slice(0, limit));
 
@@ -55,7 +56,11 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
             api
               .waveform(t.path, WAVEFORM_BUCKETS)
               .then((peaks) => patchTrack(t.id, { peaks }))
-              .catch(() => patchTrack(t.id, { peaks: [] }));
+              .catch(() => patchTrack(t.id, { peaks: [] }))
+              // Loudness is measured after the waveform so the timeline appears first.
+              .then(() => api.loudness(t.path))
+              .then((loudness) => patchTrack(t.id, { loudness }))
+              .catch(() => patchTrack(t.id, { loudness: null }));
           } catch (e) {
             setTracks((ts) => ts.filter((x) => x.id !== t.id));
             notify.error(tr("toast.importFailed"), tb(errorMessage(e)));
@@ -79,9 +84,13 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
     });
   }, []);
 
+  const setGain = useCallback((id: string, gainDb: number) => patchTrack(id, { gainDb }), [patchTrack]);
+  const setKeep = useCallback((id: string, keep: [number, number][] | null) => patchTrack(id, { keep }), [patchTrack]);
+  const toggleLink = useCallback((id: string) => setTracks((ts) => ts.map((t) => (t.id === id ? { ...t, linkNext: !t.linkNext } : t))), []);
+
   const ready = useMemo(() => tracks.filter((t): t is ReadyTrack => t.status === "ready" && !!t.info), [tracks]);
   const byId = useMemo(() => new Map(ready.map((t) => [t.id, t])), [ready]);
   const loadingCount = tracks.length - ready.length;
 
-  return { tracks, ready, byId, loadingCount, importPaths, remove, move };
+  return { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, toggleLink };
 }

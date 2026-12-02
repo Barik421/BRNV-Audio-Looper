@@ -6,6 +6,7 @@ export const api = {
   engineStatus: () => invoke<EngineStatus>("engine_status"),
   probeAudio: (path: string) => invoke<AudioInfo>("probe_audio", { path }),
   waveform: (path: string, buckets: number) => invoke<number[]>("audio_waveform", { path, buckets }),
+  loudness: (path: string) => invoke<number | null>("audio_loudness", { path }),
   defaultExportFolder: () => invoke<string | null>("default_export_folder"),
   folderExists: (path: string) => invoke<boolean>("folder_exists", { path }),
   startExport: (request: { jobId: string; mix: MixSpec; encoding: Encoding; folder: string; fileName: string }) =>

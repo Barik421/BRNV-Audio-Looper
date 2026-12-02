@@ -1,21 +1,24 @@
-import { ChevronLeft, ChevronRight, Headphones, Maximize2, Pause, Play, Square, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Expand, Headphones, Layers, Maximize2, Minimize, Pause, Play, Square, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
 import { useI18n } from "../i18n";
 import { trackColor, withAlpha } from "../lib/colors";
 import { formatDuration, formatLongDuration, parseDurationInput } from "../lib/format";
+import type { BedLayer } from "../lib/arrangement";
 import type { Arrangement, ReadyTrack } from "../lib/types";
 import type { MixPlayerState } from "../state/useMixPlayer";
 import type { PlayerState } from "../state/usePlayer";
 import { Minimap } from "./Minimap";
 import { SequenceList } from "./SequenceList";
-import { Button, InfoTip, Spinner, Tooltip } from "./ui";
+import { Button, InfoTip, Slider, Spinner, Tooltip } from "./ui";
 import "./ArrangementView.css";
 
 const RULER_H = 24;
-const LANE_H = 52;
 const LANE_GAP = 6;
 const PAD_Y = 8;
-const CANVAS_H = RULER_H + PAD_Y + LANE_H * 2 + LANE_GAP + PAD_Y;
+const BED_GAP = 8;
+const BED_H = 34;
+const FADE_HANDLE = 7; // px half-size of fade handles
+const MAX_FADE = 60;
 const MAX_PPS = 40; // pixels per second at full zoom
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 const LEFT = 8; // timeline left padding, px
@@ -46,15 +49,32 @@ interface Props {
   onResetOrder: () => void;
   onCrossfade: (seconds: number) => void;
   onTotalChange: (seconds: number) => void;
+  fadeIn: number;
+  fadeOut: number;
+  onFadeChange: (fade: { fadeIn?: number; fadeOut?: number }) => void;
+  maximized: boolean;
+  onToggleMaximize: () => void;
+  bed: BedLayer | null;
+  bedArrangement: Arrangement | null;
+  onAddBed: () => void;
+  onRemoveBed: () => void;
+  onBedGain: (db: number) => void;
 }
 
 type Drag =
   | { kind: "range"; anchor: number; startX: number; moved: boolean }
-  | { kind: "crossfade"; edge: "start" | "end"; startX: number; xf0: number };
+  | { kind: "crossfade"; edge: "start" | "end"; startX: number; xf0: number }
+  | { kind: "fade"; which: "in" | "out" };
 
 export function ArrangementView(props: Props) {
   const { arrangement, tracksById, selectedTrackId, player, mix, range, analyzing, hasTracks, onPreviewTransition, onStop, onSeek, onRange } = props;
   const { t } = useI18n();
+  // Bigger lanes when the arrangement fills the window.
+  const LANE_H = props.maximized ? 92 : 52;
+  const LANES_BOTTOM = RULER_H + PAD_Y + LANE_H * 2 + LANE_GAP;
+  const BED_Y = LANES_BOTTOM + BED_GAP;
+  const CANVAS_H = BED_Y + BED_H + PAD_Y;
+  const { fadeIn, fadeOut, bed, bedArrangement } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [viewW, setViewW] = useState(0);
@@ -66,7 +86,7 @@ export function ArrangementView(props: Props) {
   const [selectedT, setSelectedT] = useState(0);
   const [hoverTitle, setHoverTitle] = useState("");
   const drag = useRef<Drag | null>(null);
-  const [xfLabel, setXfLabel] = useState<{ x: number; xf: number } | null>(null);
+  const [xfLabel, setXfLabel] = useState<{ x: number; xf: number; fade?: "in" | "out" } | null>(null);
 
   const { items, transitions, totalDuration, crossfade } = arrangement;
   const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - LEFT * 2) / totalDuration : 1;
@@ -135,21 +155,19 @@ export function ArrangementView(props: Props) {
     const el = scrollRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    if (e.ctrlKey || e.altKey) {
-      // Ctrl + wheel, or a touchpad pinch (reported as ctrl + wheel): zoom at the cursor.
+    const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (!horizontal) {
+      // Like a map: the wheel, a two-finger scroll or a pinch (ctrl + wheel)
+      // zooms in and out around the point under the cursor.
       e.preventDefault();
       const ax = e.clientX - rect.left;
       const at = (el.scrollLeft + ax - LEFT) / pps;
-      const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025));
+      const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : e.ctrlKey ? 0.01 : 0.002));
       zoomTo(zoom * factor, at, ax);
-    } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-      // Two-finger horizontal swipe.
+    } else {
+      // Horizontal swipe, or Shift + wheel, moves along the timeline.
       e.preventDefault();
-      setScroll(el.scrollLeft + e.deltaX);
-    } else if (zoomed) {
-      // Vertical wheel pans the timeline when zoomed (as in video editors).
-      e.preventDefault();
-      setScroll(el.scrollLeft + e.deltaY);
+      setScroll(el.scrollLeft + (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX));
     }
   };
   useEffect(() => {
@@ -312,6 +330,100 @@ export function ArrangementView(props: Props) {
       if (xe - xs >= 2) ctx.fillRect(Math.round(xe) - (active ? 1 : 0), top - 4, active ? 2 : 1, h + 8);
     }
 
+    // Background layer lane
+    ctx.fillStyle = "rgba(242,245,250,0.03)";
+    ctx.fillRect(0, BED_Y, viewW, BED_H);
+    if (bed && bedArrangement) {
+      for (const it of bedArrangement.items) {
+        if (it.end < t0 || it.start > t1 || it.start >= totalDuration) continue;
+        const x = X(it.start);
+        const w = (Math.min(it.end, totalDuration) - it.start) * pps;
+        ctx.fillStyle = "rgba(155,170,188,0.14)";
+        roundRect(ctx, x, BED_Y, w, BED_H, 4);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(155,170,188,0.45)";
+        roundRect(ctx, x + 0.5, BED_Y + 0.5, w - 1, BED_H - 1, 4);
+        ctx.stroke();
+        const peaks = bed.track.peaks;
+        ctx.fillStyle = "rgba(155,170,188,0.7)";
+        const mid = BED_Y + BED_H / 2;
+        for (let px = Math.max(Math.floor(x), 0); px < Math.min(Math.ceil(x + w), viewW); px += 3) {
+          const s = it.start + (px - x) / pps;
+          let p = 0.1;
+          if (peaks && peaks.length) p = peaks[Math.min(peaks.length - 1, Math.max(0, Math.floor(((s - it.start) / it.duration) * peaks.length)))];
+          const h = Math.max(1, p * (BED_H - 10));
+          ctx.fillRect(px, mid - h / 2, 2, h);
+        }
+      }
+      ctx.fillStyle = "#9BAABC";
+      ctx.font = font;
+      ctx.fillText(ellipsize(ctx, bed.track.fileName, Math.max(40, viewW - 24)), 10, BED_Y + 10);
+    } else {
+      ctx.strokeStyle = "rgba(155,170,188,0.35)";
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(4.5, BED_Y + 0.5, viewW - 9, BED_H - 1);
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#7A899C";
+      ctx.font = font;
+      ctx.fillText("+  " + t("arr.bedAdd"), 14, BED_Y + BED_H / 2);
+    }
+
+    // Master fades: shaded area + curve + draggable handle on the top edge.
+    const fadeTop = RULER_H + PAD_Y;
+    const fadeH = CANVAS_H - fadeTop - PAD_Y;
+    const drawFade = (from: number, to: number, rising: boolean) => {
+      const xa = X(from);
+      const xb = X(to);
+      if (xb < 0 || xa > viewW) return;
+      ctx.beginPath();
+      ctx.moveTo(xa, fadeTop + fadeH);
+      for (let k = 0; k <= 24; k++) {
+        const u = k / 24;
+        const g = rising ? Math.sin((u * Math.PI) / 2) : Math.cos((u * Math.PI) / 2);
+        ctx.lineTo(xa + (xb - xa) * u, fadeTop + fadeH - g * fadeH);
+      }
+      ctx.lineTo(xb, fadeTop + fadeH);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(12,16,24,0.45)";
+      ctx.beginPath();
+      // Darken the attenuated part (above the curve).
+      ctx.moveTo(xa, fadeTop);
+      for (let k = 0; k <= 24; k++) {
+        const u = k / 24;
+        const g = rising ? Math.sin((u * Math.PI) / 2) : Math.cos((u * Math.PI) / 2);
+        ctx.lineTo(xa + (xb - xa) * u, fadeTop + fadeH - g * fadeH);
+      }
+      ctx.lineTo(xb, fadeTop);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#E3A857";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let k = 0; k <= 24; k++) {
+        const u = k / 24;
+        const g = rising ? Math.sin((u * Math.PI) / 2) : Math.cos((u * Math.PI) / 2);
+        const px = xa + (xb - xa) * u;
+        const py = fadeTop + fadeH - g * fadeH;
+        if (k === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    };
+    if (fadeIn > 0) drawFade(0, fadeIn, true);
+    if (fadeOut > 0) drawFade(totalDuration - fadeOut, totalDuration, false);
+    const handle = (x: number) => {
+      if (x < -FADE_HANDLE || x > viewW + FADE_HANDLE) return;
+      ctx.fillStyle = "#E3A857";
+      ctx.strokeStyle = "#0C1018";
+      ctx.beginPath();
+      ctx.rect(Math.round(x) - 5, fadeTop - 5, 10, 10);
+      ctx.fill();
+      ctx.stroke();
+    };
+    handle(X(fadeIn));
+    handle(X(totalDuration - fadeOut));
+
     const xEnd = X(totalDuration);
     if (xEnd <= viewW) {
       ctx.fillStyle = "#F2F5FA";
@@ -329,7 +441,8 @@ export function ArrangementView(props: Props) {
       ctx.closePath();
       ctx.fill();
     }
-  }, [items, transitions, totalDuration, crossfade, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedT, hoverTransition, playhead, playingTransition, range, xfLabel]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, transitions, totalDuration, crossfade, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedT, hoverTransition, playhead, playingTransition, range, xfLabel, fadeIn, fadeOut, bed, bedArrangement, LANE_H, CANVAS_H]);
 
   // ---------- interaction ----------
   const localX = (clientX: number) => clientX - canvasRef.current!.getBoundingClientRect().left;
@@ -369,10 +482,31 @@ export function ArrangementView(props: Props) {
     return null;
   };
 
+  /** Is the pointer on a fade handle (top edge of the lanes)? */
+  const fadeHandleAt = (clientX: number, y: number): "in" | "out" | null => {
+    const top = RULER_H + PAD_Y;
+    if (Math.abs(y - top) > FADE_HANDLE + 3) return null;
+    const x = localX(clientX);
+    if (Math.abs(x - (LEFT + fadeIn * pps - scrollLeft)) <= FADE_HANDLE + 2) return "in";
+    if (Math.abs(x - (LEFT + (totalDuration - fadeOut) * pps - scrollLeft)) <= FADE_HANDLE + 2) return "out";
+    return null;
+  };
+
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
     const s = timeAt(e.clientX);
+    const fh = fadeHandleAt(e.clientX, y);
+    if (fh) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current = { kind: "fade", which: fh };
+      return;
+    }
+    if (y >= BED_Y) {
+      if (!bed) props.onAddBed();
+      else onSeek(s);
+      return;
+    }
     if (y <= RULER_H) {
       e.currentTarget.setPointerCapture(e.pointerId);
       drag.current = { kind: "range", anchor: s, startX: e.clientX, moved: false };
@@ -401,6 +535,13 @@ export function ArrangementView(props: Props) {
       if (d.moved) onRange({ from: snap(Math.min(d.anchor, s)), to: snap(Math.max(d.anchor, s)) });
       return;
     }
+    if (d?.kind === "fade") {
+      const v = Math.round(Math.max(0, Math.min(MAX_FADE, d.which === "in" ? s : totalDuration - s, totalDuration / 2)));
+      if (d.which === "in" && v !== fadeIn) props.onFadeChange({ fadeIn: v });
+      if (d.which === "out" && v !== fadeOut) props.onFadeChange({ fadeOut: v });
+      setXfLabel({ x: localX(e.clientX), xf: v, fade: d.which });
+      return;
+    }
     if (d?.kind === "crossfade") {
       // Dragging the overlap wider (end edge right / start edge left) lengthens the crossfade.
       const dt = (e.clientX - d.startX) / pps;
@@ -410,6 +551,19 @@ export function ArrangementView(props: Props) {
       return;
     }
     const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
+    const fh = fadeHandleAt(e.clientX, y);
+    if (fh) {
+      setHoverTransition(null);
+      setHoverEdge(true);
+      setHoverTitle(t(fh === "in" ? "arr.fadeInHandle" : "arr.fadeOutHandle"));
+      return;
+    }
+    if (y >= BED_Y) {
+      setHoverTransition(null);
+      setHoverEdge(false);
+      setHoverTitle(bed ? t("arr.bedTitle", { name: bed.track.fileName }) : t("arr.bedAdd"));
+      return;
+    }
     if (y <= RULER_H) {
       setHoverTransition(null);
       setHoverEdge(false);
@@ -483,7 +637,19 @@ export function ArrangementView(props: Props) {
             </span>
           )}
         </div>
-        <TotalEditor total={totalDuration} onChange={props.onTotalChange} />
+        <div className="arrangement__head-right">
+          <TotalEditor total={totalDuration} onChange={props.onTotalChange} />
+          <Tooltip content={props.maximized ? t("arr.restore") : t("arr.maximize")} side="bottom">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={props.maximized ? <Minimize size={15} /> : <Expand size={15} />}
+              aria-label={props.maximized ? t("arr.restore") : t("arr.maximize")}
+              aria-pressed={props.maximized}
+              onClick={props.onToggleMaximize}
+            />
+          </Tooltip>
+        </div>
       </div>
 
       {!hasTracks ? (
@@ -557,7 +723,7 @@ export function ArrangementView(props: Props) {
             </div>
             {xfLabel && (
               <div className="xf-label tnum" style={{ left: Math.max(8, Math.min(viewW - 120, xfLabel.x + 12)) }}>
-                {t("arr.crossfadeDrag", { xf: xfLabel.xf })}
+                {xfLabel.fade ? t(xfLabel.fade === "in" ? "arr.fadeInDrag" : "arr.fadeOutDrag", { n: xfLabel.xf }) : t("arr.crossfadeDrag", { xf: xfLabel.xf })}
               </div>
             )}
             {analyzing && (
@@ -580,6 +746,32 @@ export function ArrangementView(props: Props) {
               onSeek={onSeek}
             />
             <p className="arrangement__hint">{t("arr.hint")}</p>
+          </div>
+
+          <div className="bed-bar">
+            <Layers size={14} className="bed-bar__icon" />
+            <span className="bed-bar__label">{t("arr.bedLabel")}</span>
+            {bed ? (
+              <>
+                <span className="bed-bar__name" title={bed.track.path}>
+                  {bed.track.fileName}
+                </span>
+                <div className="bed-bar__gain">
+                  <Slider label={t("arr.bedVolume")} min={-30} max={6} value={bed.gainDb} valueText={`${bed.gainDb} dB`} onChange={props.onBedGain} />
+                  <output className="tnum">{bed.gainDb > 0 ? "+" : ""}{bed.gainDb} dB</output>
+                </div>
+                <Tooltip content={t("arr.bedRemove")}>
+                  <Button variant="ghost" size="sm" icon={<Trash2 size={13} />} aria-label={t("arr.bedRemove")} onClick={props.onRemoveBed} />
+                </Tooltip>
+              </>
+            ) : (
+              <>
+                <span className="bed-bar__hint">{t("arr.bedHint")}</span>
+                <Button variant="secondary" size="sm" onClick={props.onAddBed}>
+                  {t("arr.bedChoose")}
+                </Button>
+              </>
+            )}
           </div>
 
           <div className="transition-bar">

@@ -1,16 +1,37 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { de } from "./locales/de";
+import { es } from "./locales/es";
+import { fr } from "./locales/fr";
+import { it } from "./locales/it";
+import { pl } from "./locales/pl";
+import { pt } from "./locales/pt";
 import { backendUk, en, uk, type StringKey } from "./strings";
 
-export type Lang = "en" | "uk";
+export const LANGS = ["uk", "en", "pl", "de", "es", "fr", "pt", "it"] as const;
+export type Lang = (typeof LANGS)[number];
 export type LanguageSetting = "system" | Lang;
 
-export const LANGUAGE_NAMES: Record<Lang, string> = { en: "English", uk: "Українська" };
+export const LANGUAGE_NAMES: Record<Lang, string> = {
+  uk: "Українська",
+  en: "English",
+  pl: "Polski",
+  de: "Deutsch",
+  es: "Español",
+  fr: "Français",
+  pt: "Português",
+  it: "Italiano",
+};
 
-const DICTS: Record<Lang, Record<string, string>> = { en, uk };
+const DICTS: Record<Lang, Record<string, string>> = { en, uk, pl, de, es, fr, pt, it };
 
+/** First Windows display language we have a translation for; English otherwise. */
 export function systemLanguage(): Lang {
   const langs = navigator.languages?.length ? navigator.languages : [navigator.language];
-  return langs.some((l) => l?.toLowerCase().startsWith("uk")) ? "uk" : "en";
+  for (const l of langs) {
+    const base = l?.toLowerCase().split("-")[0] as Lang;
+    if ((LANGS as readonly string[]).includes(base)) return base;
+  }
+  return "en";
 }
 
 export function resolveLanguage(setting: LanguageSetting): Lang {
@@ -30,15 +51,12 @@ function fill(s: string, vars?: Vars) {
   return vars ? s.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? String(vars[k]) : `{${k}}`)) : s;
 }
 
-function pluralSuffix(lang: Lang, n: number) {
-  if (lang === "uk") {
-    const m10 = n % 10;
-    const m100 = n % 100;
-    if (m10 === 1 && m100 !== 11) return "_one";
-    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return "_few";
-    return "_many";
-  }
-  return n === 1 ? "_one" : "_many";
+const pluralRules = new Map<Lang, Intl.PluralRules>();
+/** CLDR plural category for `n` (one / few / many / other) in this language. */
+function pluralCategory(lang: Lang, n: number): string {
+  let r = pluralRules.get(lang);
+  if (!r) pluralRules.set(lang, (r = new Intl.PluralRules(lang)));
+  return r.select(n);
 }
 
 export function translate(lang: Lang, key: StringKey | string, vars?: Vars): string {
@@ -48,7 +66,10 @@ export function translate(lang: Lang, key: StringKey | string, vars?: Vars): str
 
 /** Plural-aware lookup: `tp("lib.count", 3)` → "3 треки". */
 export function translatePlural(lang: Lang, base: string, count: number, vars?: Vars): string {
-  const key = base + pluralSuffix(lang, count);
+  const dict = DICTS[lang];
+  const cat = pluralCategory(lang, count);
+  // Dictionaries provide the forms their language needs; fall back sensibly.
+  const key = [cat, "many", "other", "one"].map((c) => `${base}_${c}`).find((k) => k in dict) ?? `${base}_many`;
   return translate(lang, key, { count, ...vars });
 }
 

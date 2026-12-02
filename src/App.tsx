@@ -16,7 +16,10 @@ import { Toasts } from "./components/Toasts";
 import { TrackLibrary } from "./components/TrackLibrary";
 import { Button } from "./components/ui";
 import { api, errorMessage, SUPPORTED_EXTENSIONS } from "./lib/api";
-import { buildArrangement, maxCrossfadeFor, newSeed, rangeSpec, transitionPreviewSpec } from "./lib/arrangement";
+import { bedArrangement, buildArrangement, maxCrossfadeFor, newSeed, rangeSpec, transitionPreviewSpec, type BedLayer, type MixOptions } from "./lib/arrangement";
+import { TrackEditor } from "./components/TrackEditor";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { ReadyTrack } from "./lib/types";
 import { formatDuration, formatLongDuration } from "./lib/format";
 import { I18nProvider, resolveLanguage, setCurrentLang, translate, translateBackend, translatePlural } from "./i18n";
 import type { StringKey } from "./i18n/strings";
@@ -55,7 +58,7 @@ export default function App() {
   );
   const { t } = i18n;
   const MODE_LABEL: Record<PlaybackMode, string> = { sequential: t("mode.sequential"), random: t("mode.random"), smart: t("mode.smart") };
-  const { tracks, ready, byId, loadingCount, importPaths, remove, move } = useTracks(notify, i18n);
+  const { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, toggleLink } = useTracks(notify, i18n);
   const playerText = useMemo(() => ({ playbackFailed: t("toast.playbackFailed"), previewFailed: t("toast.previewFailed") }), [t]);
   const player = usePlayer(notify.error, playerText);
   const exporter = useExport();
@@ -126,6 +129,21 @@ export default function App() {
     return { name: t.fileName, duration: t.info.duration };
   }, [ready]);
   const fadeOut = settings.fadeOutEnabled ? settings.fadeOutSeconds : 0;
+  const [bed, setBed] = useState<BedLayer | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [maximized, setMaximized] = useState(false);
+  const bedArr = useMemo(() => (bed ? bedArrangement(bed, settings.durationMinutes * 60) : null), [bed, settings.durationMinutes]);
+  const mixOpts: MixOptions = useMemo(
+    () => ({
+      sampleRate: settings.sampleRate,
+      fadeIn: settings.fadeInSeconds,
+      fadeOut,
+      masterGainDb: settings.masterGainDb,
+      matchLoudness: settings.matchLoudness,
+      bed,
+    }),
+    [settings.sampleRate, settings.fadeInSeconds, fadeOut, settings.masterGainDb, settings.matchLoudness, bed],
+  );
 
   // Mode changes and reshuffles replace a hand-edited order.
   const setMode = (m: PlaybackMode) => {
@@ -165,8 +183,8 @@ export default function App() {
 
   // ---------- playback ----------
   const buildRange = useCallback(
-    (from: number, to: number) => rangeSpec(arrangement, byId, from, to, { fadeOut, sampleRate: settings.sampleRate }),
-    [arrangement, byId, fadeOut, settings.sampleRate],
+    (from: number, to: number) => rangeSpec(arrangement, byId, from, to, mixOpts),
+    [arrangement, byId, mixOpts],
   );
   const mix = useMixPlayer({ total: targetSeconds, sampleRate: settings.sampleRate, build: buildRange, onError: notify.error, errorTitle: t("toast.playbackStopped") });
 
@@ -182,8 +200,15 @@ export default function App() {
   // same position with the new arrangement. Waveforms arriving later
   // re-create `ready` but do not change this key.
   const sequenceKey = useMemo(
-    () => `${arrangement.crossfade}|${arrangement.totalDuration}|${fadeOut}|${settings.sampleRate}|${arrangement.items.map((i) => i.trackId).join(",")}`,
-    [arrangement, fadeOut, settings.sampleRate],
+    () =>
+      JSON.stringify([
+        arrangement.crossfade,
+        arrangement.totalDuration,
+        arrangement.items.map((i) => i.trackId),
+        ready.map((r) => [r.id, r.gainDb, r.keep, r.loudness]),
+        { ...mixOpts, bed: bed ? [bed.track.id, bed.gainDb] : null },
+      ]),
+    [arrangement, ready, mixOpts, bed],
   );
   const { stop: stopPlayer } = player;
   const live = useRef({ transition: false, mixPlaying: false, play: mix.play, position: mix.positionRef });
@@ -203,10 +228,10 @@ export default function App() {
       const tr = arrangement.transitions.find((t) => t.index === index);
       if (!tr) return;
       if (mix.state.playing) mix.pause();
-      const { spec, timelineStart } = transitionPreviewSpec(arrangement, tr, byId, settings.sampleRate);
+      const { spec, timelineStart } = transitionPreviewSpec(arrangement, tr, byId, mixOpts);
       void player.playTransition(index, spec, timelineStart);
     },
-    [arrangement, byId, settings.sampleRate, player, mix],
+    [arrangement, byId, mixOpts, player, mix],
   );
   const playTrack = (id: string, path: string) => {
     if (mix.state.playing) mix.pause();
@@ -245,7 +270,11 @@ export default function App() {
       else if (p.type === "leave") setDragActive(false);
       else if (p.type === "drop") {
         setDragActive(false);
-        if (canImportRef.current && p.paths.length) void importPaths(p.paths);
+        if (!canImportRef.current || !p.paths.length) return;
+        const dpr = window.devicePixelRatio || 1;
+        const target = document.elementFromPoint(p.position.x / dpr, p.position.y / dpr);
+        if (target?.closest(".bed-bar, .bed-drop")) void setBedRef.current(p.paths[0]);
+        else void importPaths(p.paths);
       }
     });
     return () => {
@@ -260,6 +289,26 @@ export default function App() {
     },
     [remove, selectedTrack],
   );
+
+  // ---------- background layer ----------
+  const setBedFromPath = useCallback(async (picked: string) => {
+    try {
+      const info = await api.probeAudio(picked);
+      const track: ReadyTrack = { id: "bed", path: picked, fileName: info.fileName, colorIndex: 0, status: "ready", info, gainDb: 0 };
+      setBed({ track, gainDb: -6, crossfade: Math.min(5, Math.floor(info.duration / 2)) });
+      api.waveform(picked, 800).then((peaks) => setBed((b) => (b && b.track.path === picked ? { ...b, track: { ...b.track, peaks } } : b))).catch(() => {});
+    } catch (e) {
+      notify.error(t("toast.importFailed"), translateBackend(lang, errorMessage(e)));
+    }
+  }, [notify, t, lang]);
+  const addBed = useCallback(async () => {
+    if (!canImport) return;
+    const picked = await open({ multiple: false, directory: false, title: t("dialog.addBed"), filters: [{ name: t("dialog.audioFiles"), extensions: [...SUPPORTED_EXTENSIONS] }] });
+    if (typeof picked === "string") void setBedFromPath(picked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canImport, t, setBedFromPath]);
+  const setBedRef = useRef(setBedFromPath);
+  setBedRef.current = setBedFromPath;
 
   // ---------- export ----------
   const chooseFolder = useCallback(async () => {
@@ -295,10 +344,10 @@ export default function App() {
     }
     player.stop();
     if (mix.state.playing) mix.pause();
-    const spec = rangeSpec(arrangement, byId, exportFrom, exportTo, { fadeOut, sampleRate: settings.sampleRate });
+    const spec = rangeSpec(arrangement, byId, exportFrom, exportTo, mixOpts);
     const result = await exporter.start(spec, encoding, settings.folder, fileName.trim());
     if (result?.status === "completed") notify.success(t("toast.exportComplete"), result.fileName);
-  }, [blocker, exporting, settings, player, mix, arrangement, byId, exportFrom, exportTo, fadeOut, exporter, encoding, fileName, notify, t]);
+  }, [blocker, exporting, settings, player, mix, arrangement, byId, exportFrom, exportTo, mixOpts, exporter, encoding, fileName, notify, t]);
 
   const qualityLabel = settings.format === "mp3" ? `MP3 ${settings.mp3Bitrate} kbps` : `WAV ${settings.wavBitDepth}-bit`;
   const lengthLabel = rangeActive
@@ -340,11 +389,19 @@ export default function App() {
       } else if (k === "KeyO" && ready.length > 0) {
         const t = mix.positionRef.current;
         changeRange({ from: range && range.from < t - 1 ? range.from : 0, to: Math.round(t * 10) / 10 });
+      } else if (e.code === "KeyF" && ready.length > 0) {
+        setMaximized((m) => !m);
+      } else if (e.key === "F11") {
+        e.preventDefault();
+        const w = getCurrentWindow();
+        void w.isFullscreen().then((f) => w.setFullscreen(!f));
       } else if (e.key === "Home") {
         mix.seek(0);
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedTrack && !exporting) {
         e.preventDefault();
         removeTrack(selectedTrack);
+      } else if (e.key === "Escape" && maximized && !player.state.target && !range) {
+        setMaximized(false);
       } else if (e.key === "Escape") {
         if (player.state.target) player.stop();
         else if (range) changeRange(null);
@@ -360,7 +417,7 @@ export default function App() {
 
   return (
     <I18nProvider lang={lang}>
-    <div className={`app${exporting ? " is-exporting" : ""}`}>
+    <div className={`app${exporting ? " is-exporting" : ""}${maximized ? " is-maximized" : ""}`}>
       <Header version={version} onOpenSettings={() => setSettingsOpen(true)} />
 
       {engine && !engine.available && (
@@ -375,7 +432,10 @@ export default function App() {
         </div>
       )}
 
-      <main className="workspace" style={{ gridTemplateColumns: `${layout.libraryWidth}px 1px minmax(0, 1fr) 1px ${layout.settingsWidth}px` }}>
+      <main
+        className="workspace"
+        style={{ gridTemplateColumns: maximized ? "minmax(0, 1fr)" : `${layout.libraryWidth}px 1px minmax(0, 1fr) 1px ${layout.settingsWidth}px` }}
+      >
         <div className="workspace__library">
           {lay.libraryCollapsed ? (
             <CollapsedRail label={t("lib.title")} icon={<Library size={16} />} badge={tracks.length ? String(tracks.length) : undefined} side="left" onExpand={() => layout.patch({ libraryCollapsed: false })} />
@@ -393,6 +453,11 @@ export default function App() {
               onPlay={(t) => playTrack(t.id, t.path)}
               onStop={player.stop}
               onPaste={paste}
+              onEdit={setEditingId}
+              onToggleLink={(id) => {
+                setCustomOrder(null);
+                toggleLink(id);
+              }}
               onCollapse={() => layout.patch({ libraryCollapsed: true })}
             />
           )}
@@ -411,7 +476,7 @@ export default function App() {
           />
         )}
         <div className="workspace__main">
-          <ModePanel mode={settings.mode} onChange={setMode} onReshuffle={reshuffle} trackCount={ready.length} customOrder={!!customOrder} />
+          {!maximized && <ModePanel mode={settings.mode} onChange={setMode} onReshuffle={reshuffle} trackCount={ready.length} customOrder={!!customOrder} />}
           <ArrangementView
             arrangement={arrangement}
             tracksById={byId}
@@ -439,6 +504,19 @@ export default function App() {
               const minutes = Math.round((secs / 60) * 1000) / 1000;
               patch({ durationMinutes: minutes, customDuration: !(DURATION_PRESETS as readonly number[]).includes(minutes) });
             }}
+            fadeIn={settings.fadeInSeconds}
+            fadeOut={fadeOut}
+            onFadeChange={(f) => {
+              if (f.fadeIn !== undefined) update("fadeInSeconds", f.fadeIn);
+              if (f.fadeOut !== undefined) patch({ fadeOutSeconds: Math.max(2, f.fadeOut), fadeOutEnabled: f.fadeOut > 0 });
+            }}
+            maximized={maximized}
+            onToggleMaximize={() => setMaximized((m) => !m)}
+            bed={bed}
+            bedArrangement={bedArr}
+            onAddBed={addBed}
+            onRemoveBed={() => setBed(null)}
+            onBedGain={(db) => setBed((b) => (b ? { ...b, gainDb: db } : b))}
           />
         </div>
         {lay.settingsCollapsed ? (
@@ -514,6 +592,23 @@ export default function App() {
           }
         }}
       />
+
+      {editingId && byId.get(editingId) && (
+        <TrackEditor
+          track={byId.get(editingId)!}
+          matchLoudness={settings.matchLoudness}
+          onKeep={(keep) => {
+            setCustomOrder(null);
+            setKeep(editingId, keep);
+          }}
+          onGain={(db) => setGain(editingId, db)}
+          onClose={() => setEditingId(null)}
+          onBeforePlay={() => {
+            player.stop();
+            if (mix.state.playing) mix.pause();
+          }}
+        />
+      )}
 
       <Toasts toasts={toasts} onDismiss={dismiss} />
       {dragActive && <div className="drop-overlay" aria-hidden />}

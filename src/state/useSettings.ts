@@ -16,6 +16,12 @@ export interface Settings {
   folder: string | null;
   fadeOutEnabled: boolean;
   fadeOutSeconds: number;
+  /** Fade-in at the very start of the mix, seconds (0 = off). */
+  fadeInSeconds: number;
+  /** Master volume, dB. */
+  masterGainDb: number;
+  /** Bring all tracks to the same loudness (EBU R128, -14 LUFS). */
+  matchLoudness: boolean;
   sampleRate: 44100 | 48000;
   language: LanguageSetting;
 }
@@ -31,6 +37,9 @@ export const DEFAULT_SETTINGS: Settings = {
   folder: null,
   fadeOutEnabled: true,
   fadeOutSeconds: 10,
+  fadeInSeconds: 0,
+  masterGainDb: 0,
+  matchLoudness: false,
   sampleRate: 44100,
   language: "system",
 };

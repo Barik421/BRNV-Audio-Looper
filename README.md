@@ -22,7 +22,13 @@ with no accounts and no servers.
 - **Ctrl+V** imports files copied in File Explorer, or paths copied with Copy as path.
 - **Resizable and collapsible panels** in the style of Premiere. The layout is remembered.
 - The mix length can be **typed straight into TOTAL** (90, 45:00, 1:30:00, 2h, 90 хв), and the crossfade can be changed by **dragging the edge** of a transition on the timeline.
-- **Ukrainian and English** interface. The language follows Windows and can be changed in Settings. Shortcuts work in any keyboard layout.
+- **8 interface languages:** Ukrainian, English, Polish, German, Spanish, French, Portuguese and Italian. The language follows Windows and can be changed in Settings. Shortcuts work in any keyboard layout.
+- **Map-style zoom:** the wheel, two-finger scroll or a pinch zooms at the cursor; a sideways swipe or Shift + wheel moves. **F** expands the mix to the whole window, **F11** switches to full screen.
+- **Fade-in and fade-out handles** directly on the timeline.
+- **Volume and mastering:** master volume, the volume of each track, "Match loudness" (EBU R128, −14 LUFS) and a soft limiter that prevents clipping.
+- **Track editor:** select part of the waveform, then keep only the selection or cut it out. Cuts are joined with a 30 ms crossfade, and the file itself is never changed.
+- **Link tracks:** linked tracks always play together, back to back, even in shuffle modes.
+- **Background track:** one track under the whole mix (rain, ambience, a voice-over) with its own volume, looped with a crossfade. Add it with the button or by dragging a file onto the "Background" strip.
 - Track preview, and transition preview rendered by **the same engine as the export**.
 - Export to MP3 (128–320 kbps) or WAV (16/24-bit, RF64 above 4 GB) at 44.1 or 48 kHz. Progress, elapsed time and cancellation are real. A 2-hour MP3 renders in about 55 s; the Rust process uses under 50 MB and the UI stays responsive.
 - The export folder, format, bitrate, crossfade, duration, mode and panel layout are remembered between launches.

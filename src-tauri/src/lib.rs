@@ -26,6 +26,11 @@ async fn audio_waveform(path: String, buckets: usize) -> Result<Vec<f32>, String
 }
 
 #[tauri::command]
+async fn audio_loudness(path: String) -> Result<Option<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || probe::loudness(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn default_export_folder(app: tauri::AppHandle) -> Option<String> {
     let p = app.path();
     p.audio_dir().or_else(|_| p.download_dir()).or_else(|_| p.document_dir()).ok().map(|d| d.to_string_lossy().to_string())
@@ -88,6 +93,7 @@ pub fn run() {
             engine_status,
             probe_audio,
             audio_waveform,
+            audio_loudness,
             default_export_folder,
             folder_exists,
             jobs::start_export,
