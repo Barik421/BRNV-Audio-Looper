@@ -38,6 +38,15 @@ export interface ReadyTrack extends Track {
   info: AudioInfo;
 }
 
+/** One play in a hand-edited order, with optional per-play changes. */
+export interface OrderEntry {
+  trackId: string;
+  /** Kept parts of the file for this play only (cut on the timeline). */
+  keep?: [number, number][] | null;
+  /** Crossfade with the previous play, seconds (dragged on the timeline). */
+  xfIn?: number | null;
+}
+
 export interface ArrangementItem {
   /** Position in the arrangement. */
   index: number;
@@ -46,8 +55,14 @@ export interface ArrangementItem {
   start: number;
   /** Timeline end of the full track, seconds (may exceed the mix length). */
   end: number;
-  /** Track duration, seconds. */
+  /** Play duration, seconds (after cuts). */
   duration: number;
+  /** Effective kept parts for this play (per-play cut, else the track's). */
+  keep?: [number, number][] | null;
+  /** Overlap with the previous play, seconds. */
+  xfIn: number;
+  /** Per-play changes from the edited order, carried through edits. */
+  override?: { keep?: [number, number][] | null; xfIn?: number | null };
 }
 
 export interface Transition {
@@ -58,6 +73,7 @@ export interface Transition {
   /** Overlap region on the timeline, seconds. */
   start: number;
   end: number;
+  crossfade: number;
 }
 
 export interface Arrangement {
@@ -76,6 +92,8 @@ export interface Segment {
   /** Linear gain. */
   gain?: number;
   keep?: [number, number][] | null;
+  /** Overlap with the previous segment, seconds (per transition). */
+  crossfadeIn?: number;
 }
 
 export interface Layer {

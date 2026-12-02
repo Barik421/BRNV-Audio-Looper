@@ -18,8 +18,8 @@ interface Props {
   customOrder: boolean;
   modeLabel: string;
   onSeek: (t: number) => void;
-  /** New explicit play order (track ids). */
-  onEditOrder: (order: string[]) => void;
+  onMoveItem: (from: number, to: number) => void;
+  onRemoveItem: (index: number) => void;
   onResetOrder: () => void;
 }
 
@@ -28,7 +28,7 @@ interface Props {
  * handle) to move a play, × to remove it, click to move the playhead there.
  * Windowed, so a 10-hour mix with thousands of plays stays cheap to render.
  */
-export function SequenceList({ items, tracksById, totalDuration, selectedTrackId, playhead, customOrder, modeLabel, onSeek, onEditOrder, onResetOrder }: Props) {
+export function SequenceList({ items, tracksById, totalDuration, selectedTrackId, playhead, customOrder, modeLabel, onSeek, onMoveItem, onRemoveItem, onResetOrder }: Props) {
   const { t } = useI18n();
   const ref = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -55,14 +55,11 @@ export function SequenceList({ items, tracksById, totalDuration, selectedTrackId
 
   const move = (from: number, to: number) => {
     if (from === to || to < 0 || to >= order.length) return;
-    const next = order.slice();
-    const [it] = next.splice(from, 1);
-    next.splice(to, 0, it);
-    onEditOrder(next);
+    onMoveItem(from, to);
   };
   const remove = (i: number) => {
     if (order.length <= 1) return;
-    onEditOrder(order.filter((_, k) => k !== i));
+    onRemoveItem(i);
   };
 
   const target = drag ? Math.max(0, Math.min(visible.length - 1, drag.from + Math.round(drag.dy / ROW_H))) : -1;

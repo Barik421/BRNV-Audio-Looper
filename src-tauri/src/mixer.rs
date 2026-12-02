@@ -47,6 +47,9 @@ pub struct Segment {
     /// Joined with a short crossfade. `None` = the whole file.
     #[serde(default)]
     pub keep: Option<Vec<[f64; 2]>>,
+    /// Overlap with the previous segment, seconds. `None` = the layer's crossfade.
+    #[serde(default)]
+    pub crossfade_in: Option<f64>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -87,7 +90,7 @@ pub struct MixSpec {
 
 impl Default for Segment {
     fn default() -> Self {
-        Self { path: String::new(), start: 0.0, duration: None, gain: 1.0, keep: None }
+        Self { path: String::new(), start: 0.0, duration: None, gain: 1.0, keep: None, crossfade_in: None }
     }
 }
 impl Default for Layer {
@@ -119,6 +122,9 @@ impl MixSpec {
             }
             if !(0.0..=120.0).contains(&l.skip) {
                 return Err("The selected range is outside the mix.".into());
+            }
+            if l.segments.iter().any(|s| s.crossfade_in.is_some_and(|x| !(0.0..=MAX_CROSSFADE_SECONDS).contains(&x))) {
+                return Err("Crossfade must be between 0 and 30 seconds.".into());
             }
             if !(0.0..=8.0).contains(&l.gain) || l.segments.iter().any(|s| !(0.0..=16.0).contains(&s.gain)) {
                 return Err("Volume is out of range.".into());
@@ -200,7 +206,9 @@ pub fn soft_limit(x: f32) -> f32 {
 /// One layer as a pull-based stream of crossfaded segments.
 struct SequenceStream<'f> {
     segs: Vec<Segment>,
+    /// Hold-back (frames) of the current segment = the next transition's overlap.
     xf: usize,
+    default_xf: f64,
     factory: &'f dyn SourceFactory,
     sample_rate: u32,
     index: usize,
@@ -223,9 +231,11 @@ struct SequenceStream<'f> {
 impl<'f> SequenceStream<'f> {
     fn new(layer: &Layer, factory: &'f dyn SourceFactory, sample_rate: u32, limit: u64) -> Self {
         let xf = (layer.crossfade * sample_rate as f64).round() as usize;
+        let default_xf = layer.crossfade;
         Self {
             segs: layer.segments.clone(),
             xf,
+            default_xf,
             factory,
             sample_rate,
             index: 0,
@@ -273,6 +283,10 @@ impl<'f> SequenceStream<'f> {
             // durations were slightly optimistic we keep cycling the order.
             let seg = self.segs[self.index % self.segs.len()].clone();
             self.index += 1;
+            // This segment holds back as much as the NEXT transition overlaps.
+            let next = &self.segs[self.index % self.segs.len()];
+            let next_xf = next.crossfade_in.unwrap_or(self.default_xf).clamp(0.0, MAX_CROSSFADE_SECONDS);
+            self.xf = (next_xf * self.sample_rate as f64).round() as usize;
             self.src = Some(self.factory.open(&seg, self.sample_rate)?);
             self.gain = seg.gain;
             self.path = seg.path.clone();
@@ -974,6 +988,21 @@ mod tests {
         let r = mix(&layered, &FfmpegSourceFactory, &mut sink, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(r, MixOutcome::Completed { frames: 60 * 44_100 });
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn each_transition_can_have_its_own_crossfade() {
+        // A 10 s, B 10 s (enters with a 4 s overlap), A 10 s (enters with 0 s).
+        let mut s = spec(&["0.5:441000", "-0.5:441000", "0.5:441000"], 2.0, 26.0);
+        s.layers[0].segments[1].crossfade_in = Some(4.0);
+        s.layers[0].segments[2].crossfade_in = Some(0.0);
+        let (r, out) = run(&s);
+        // Timeline: A 0–10, B 6–16, A 16–26.
+        assert_eq!(r, MixOutcome::Completed { frames: 26 * 44_100 });
+        assert_eq!(out[(6 * 44_100 - 1) * CHANNELS], 0.5); // pure A before the 4 s overlap
+        assert!(out[8 * 44_100 * CHANNELS].abs() < 0.01); // middle of A→B crossfade
+        assert_eq!(out[(16 * 44_100 - 1) * CHANNELS], -0.5); // pure B up to the hard cut
+        assert_eq!(out[16 * 44_100 * CHANNELS], 0.5); // hard cut into A
     }
 
     #[test]

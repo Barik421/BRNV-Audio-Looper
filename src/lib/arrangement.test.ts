@@ -175,3 +175,45 @@ describe("links, cuts, gain and background layer", () => {
     expect(s).toMatchObject({ fadeIn: 3, fadeOut: 5 });
   });
 });
+
+import { cutTimeline, editedToFile, entriesFrom, insertAt, maxTransitionXf, removeAt, setTransitionXf } from "./arrangement";
+import { cutOut } from "./edit";
+
+describe("timeline editing", () => {
+  const tracks = [track("a", 100), track("b", 100)];
+  const byId = new Map(tracks.map((t) => [t.id, t]));
+  // a 0–100, b 90–190, a 180–280 … (10 s crossfades)
+  const base = () => buildArrangement(tracks, "sequential", 1, 10, 280);
+
+  it("gives one transition its own crossfade without touching the others", () => {
+    const arr = buildArrangement(tracks, "sequential", 1, 10, 280, setTransitionXf(base(), 1, 25));
+    expect(arr.transitions[0].crossfade).toBe(25);
+    expect(arr.transitions[1].crossfade).toBe(10);
+    expect(arr.items[1].start).toBe(75);
+    expect(maxTransitionXf(arr, 1)).toBe(30);
+  });
+
+  it("cuts a span out of the mix and moves everything after it left", () => {
+    const arr = base();
+    const edited = buildArrangement(tracks, "sequential", 1, 10, 280, cutTimeline(arr, byId, 20, 50, cutOut));
+    expect(edited.items[0].duration).toBeCloseTo(70 - 0.03);
+    expect(edited.items[0].keep).toEqual([[0, 20], [50, 100]]);
+    expect(edited.items[1].start).toBeCloseTo(arr.items[1].start - 30 - 0.03 + 0, 1);
+    // Other plays of the same track are untouched.
+    expect(edited.items[2].keep).toBeNull();
+  });
+
+  it("maps edited time back to the file", () => {
+    expect(editedToFile([[0, 20], [50, 100]], 100, 10)).toBe(10);
+    expect(editedToFile([[0, 20], [50, 100]], 100, 30)).toBeCloseTo(60.03);
+  });
+
+  it("inserts a dropped track and removes plays", () => {
+    const arr = base();
+    const ins = insertAt(arr, "b", 10); // before the first play
+    expect(ins.map((e) => e.trackId).slice(0, 3)).toEqual(["b", "a", "b"]);
+    const rem = removeAt(arr, 0);
+    expect(rem[0].trackId).toBe("b");
+    expect(entriesFrom(arr)).toHaveLength(3);
+  });
+});

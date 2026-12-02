@@ -16,10 +16,11 @@ import { Toasts } from "./components/Toasts";
 import { TrackLibrary } from "./components/TrackLibrary";
 import { Button } from "./components/ui";
 import { api, errorMessage, SUPPORTED_EXTENSIONS } from "./lib/api";
-import { bedArrangement, buildArrangement, maxCrossfadeFor, newSeed, rangeSpec, transitionPreviewSpec, type BedLayer, type MixOptions } from "./lib/arrangement";
+import { bedArrangement, buildArrangement, cutTimeline, insertAt, maxCrossfadeFor, moveEntry, newSeed, rangeSpec, removeAt, setTransitionXf, transitionPreviewSpec, type BedLayer, type MixOptions } from "./lib/arrangement";
+import { cutOut } from "./lib/edit";
 import { TrackEditor } from "./components/TrackEditor";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { ReadyTrack } from "./lib/types";
+import type { OrderEntry, ReadyTrack } from "./lib/types";
 import { formatDuration, formatLongDuration } from "./lib/format";
 import { I18nProvider, resolveLanguage, setCurrentLang, translate, translateBackend, translatePlural } from "./i18n";
 import type { StringKey } from "./i18n/strings";
@@ -67,7 +68,11 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [engine, setEngine] = useState<EngineStatus | null>(null);
   const [seed, setSeed] = useState(newSeed);
-  const [customOrder, setCustomOrder] = useState<string[] | null>(null);
+  const [customOrder, setCustomOrder] = useState<OrderEntry[] | null>(null);
+  const [selectedItem, setSelectedItem] = useState<number | null>(null);
+  const [libDrag, setLibDrag] = useState<{ trackId: string; name: string; clientX: number; clientY: number } | null>(null);
+  const dropTimeRef = useRef<((x: number, y: number) => number | null) | null>(null);
+  const scrubWasPlaying = useRef(false);
   const [range, setRange] = useState<Range | null>(null);
   const [useRange, setUseRange] = useState(false);
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
@@ -123,6 +128,9 @@ export default function App() {
     [ready, settings.mode, seed, settings.crossfade, targetSeconds, customOrder],
   );
   const maxXf = maxCrossfadeFor(ready);
+  useEffect(() => {
+    setSelectedItem((i) => (i !== null && i < arrangement.items.length && arrangement.items[i].start < arrangement.totalDuration ? i : null));
+  }, [arrangement]);
   const shortest = useMemo(() => {
     if (!ready.length) return null;
     const t = ready.reduce((a, b) => (a.info.duration <= b.info.duration ? a : b));
@@ -357,6 +365,33 @@ export default function App() {
     settings.fadeOutEnabled ? ` · ${t("bar.summaryFade", { n: settings.fadeOutSeconds })}` : ""
   }`;
 
+  // ---------- selections ----------
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const el = e.target as Element | null;
+      if (!el || !el.closest) return;
+      // Controls, rows, the timeline and dialogs manage their own selection.
+      if (el.closest("button, input, select, textarea, a, label, [role=slider], [role=radio], [role=switch], [role=separator], .track, .sequence__row, .arrangement__canvas, .minimap, dialog, .export-settings, .export-bar, .toast, .tip")) return;
+      setSelectedTrack(null);
+      setSelectedItem(null);
+      setRange(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, []);
+
+  // ---------- library → timeline drag ----------
+  const onLibDrag = useCallback((d: { trackId: string; name: string; clientX: number; clientY: number } | null) => setLibDrag(d), []);
+  const onLibDrop = useCallback(
+    (trackId: string, clientX: number, clientY: number) => {
+      setLibDrag(null);
+      const time = dropTimeRef.current?.(clientX, clientY);
+      if (time == null || !byId.has(trackId)) return;
+      setCustomOrder(insertAt(arrangement, trackId, time));
+    },
+    [arrangement, byId],
+  );
+
   // ---------- keyboard shortcuts ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -397,6 +432,10 @@ export default function App() {
         void w.isFullscreen().then((f) => w.setFullscreen(!f));
       } else if (e.key === "Home") {
         mix.seek(0);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedItem !== null && !exporting) {
+        e.preventDefault();
+        setCustomOrder(removeAt(arrangement, selectedItem));
+        setSelectedItem(null);
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedTrack && !exporting) {
         e.preventDefault();
         removeTrack(selectedTrack);
@@ -405,6 +444,7 @@ export default function App() {
       } else if (e.key === "Escape") {
         if (player.state.target) player.stop();
         else if (range) changeRange(null);
+        else if (selectedItem !== null) setSelectedItem(null);
         else if (selectedTrack) setSelectedTrack(null);
       }
     };
@@ -454,6 +494,8 @@ export default function App() {
               onStop={player.stop}
               onPaste={paste}
               onEdit={setEditingId}
+              onLibDrag={onLibDrag}
+              onLibDrop={onLibDrop}
               onToggleLink={(id) => {
                 setCustomOrder(null);
                 toggleLink(id);
@@ -495,11 +537,38 @@ export default function App() {
               if (player.state.target?.kind === "transition") player.stop();
               mix.seek(t);
             }}
+            onScrub={(phase, t) => {
+              if (phase === "start") {
+                if (player.state.target?.kind === "transition") player.stop();
+                scrubWasPlaying.current = mix.state.playing;
+                if (mix.state.playing) mix.pause();
+                mix.seek(t);
+              } else if (phase === "move") mix.seek(t);
+              else if (scrubWasPlaying.current) mix.play(t);
+              else mix.seek(t);
+            }}
+            selectedItem={selectedItem}
+            onSelectItem={(i) => {
+              setSelectedItem(i);
+              if (i !== null) setSelectedTrack(arrangement.items[i]?.trackId ?? null);
+            }}
+            onCutRange={() => {
+              if (!range) return;
+              setCustomOrder(cutTimeline(arrangement, byId, range.from, range.to, cutOut));
+              changeRange(null);
+            }}
+            onEditTrack={setEditingId}
+            libDrag={libDrag}
+            dropTimeRef={dropTimeRef}
             onRange={changeRange}
-            onEditOrder={setCustomOrder}
+            onMoveItem={(from, to) => setCustomOrder(moveEntry(arrangement, from, to))}
+            onRemoveItem={(i) => {
+              setCustomOrder(removeAt(arrangement, i));
+              setSelectedItem(null);
+            }}
             onResetOrder={() => setCustomOrder(null)}
             maxCrossfade={maxXf}
-            onCrossfade={(xf) => update("crossfade", xf)}
+            onTransitionXf={(i, xf) => setCustomOrder(setTransitionXf(arrangement, i, xf))}
             onTotalChange={(secs) => {
               const minutes = Math.round((secs / 60) * 1000) / 1000;
               patch({ durationMinutes: minutes, customDuration: !(DURATION_PRESETS as readonly number[]).includes(minutes) });
@@ -608,6 +677,12 @@ export default function App() {
             if (mix.state.playing) mix.pause();
           }}
         />
+      )}
+
+      {libDrag && (
+        <div className="lib-ghost" style={{ left: libDrag.clientX + 12, top: libDrag.clientY + 8 }} aria-hidden>
+          {libDrag.name}
+        </div>
       )}
 
       <Toasts toasts={toasts} onDismiss={dismiss} />

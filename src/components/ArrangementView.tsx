@@ -1,9 +1,9 @@
-import { ChevronLeft, ChevronRight, Expand, Headphones, Layers, Maximize2, Minimize, Pause, Play, Square, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from "react";
+import { ChevronLeft, ChevronRight, Expand, Headphones, Layers, Maximize2, Minimize, Pause, Play, Scissors, SquarePen, Square, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent } from "react";
 import { useI18n } from "../i18n";
 import { trackColor, withAlpha } from "../lib/colors";
 import { formatDuration, formatLongDuration, parseDurationInput } from "../lib/format";
-import type { BedLayer } from "../lib/arrangement";
+import { maxTransitionXf, type BedLayer } from "../lib/arrangement";
 import type { Arrangement, ReadyTrack } from "../lib/types";
 import type { MixPlayerState } from "../state/useMixPlayer";
 import type { PlayerState } from "../state/usePlayer";
@@ -45,9 +45,11 @@ interface Props {
   onPlayPause: () => void;
   onSeek: (t: number) => void;
   onRange: (r: Range | null) => void;
-  onEditOrder: (order: string[]) => void;
+  onMoveItem: (from: number, to: number) => void;
+  onRemoveItem: (index: number) => void;
   onResetOrder: () => void;
-  onCrossfade: (seconds: number) => void;
+  /** Crossfade of one transition (into play `itemIndex`). */
+  onTransitionXf: (itemIndex: number, seconds: number) => void;
   onTotalChange: (seconds: number) => void;
   fadeIn: number;
   fadeOut: number;
@@ -59,11 +61,22 @@ interface Props {
   onAddBed: () => void;
   onRemoveBed: () => void;
   onBedGain: (db: number) => void;
+  selectedItem: number | null;
+  onSelectItem: (index: number | null) => void;
+  /** Playhead dragging on the ruler. */
+  onScrub: (phase: "start" | "move" | "end", t: number) => void;
+  onCutRange: () => void;
+  onEditTrack: (trackId: string) => void;
+  /** A library track being dragged over the window (for the insert marker). */
+  libDrag: { clientX: number; clientY: number } | null;
+  /** Lets the app turn a drop point into a timeline time (null = not over the lanes). */
+  dropTimeRef: MutableRefObject<((clientX: number, clientY: number) => number | null) | null>;
 }
 
 type Drag =
-  | { kind: "range"; anchor: number; startX: number; moved: boolean }
-  | { kind: "crossfade"; edge: "start" | "end"; startX: number; xf0: number }
+  | { kind: "scrub" }
+  | { kind: "select"; anchor: number; startX: number; moved: boolean; item: number | null; transition: number | null }
+  | { kind: "crossfade"; edge: "start" | "end"; startX: number; xf0: number; itemIndex: number; max: number }
   | { kind: "fade"; which: "in" | "out" };
 
 export function ArrangementView(props: Props) {
@@ -87,6 +100,8 @@ export function ArrangementView(props: Props) {
   const [hoverTitle, setHoverTitle] = useState("");
   const drag = useRef<Drag | null>(null);
   const [xfLabel, setXfLabel] = useState<{ x: number; xf: number; fade?: "in" | "out" } | null>(null);
+  const [dragT, setDragT] = useState<number | null>(null);
+  const { selectedItem } = props;
 
   const { items, transitions, totalDuration, crossfade } = arrangement;
   const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - LEFT * 2) / totalDuration : 1;
@@ -118,6 +133,27 @@ export function ArrangementView(props: Props) {
     pendingScroll.current = null;
     setScrollLeft(el.scrollLeft);
   }, [zoom, contentW]);
+
+  // Library drag: where would the dropped track go?
+  const insertAt = useMemo(() => {
+    const c = canvasRef.current;
+    if (!props.libDrag || !c) return null;
+    const r = c.getBoundingClientRect();
+    const { clientX: x, clientY: y } = props.libDrag;
+    if (x < r.left || x > r.right || y < r.top || y > r.top + LANES_BOTTOM) return null;
+    const time = Math.max(0, Math.min(totalDuration, (x - r.left - LEFT + scrollLeft) / pps));
+    // Snap to the boundary the track would be inserted at.
+    for (const it of items) if (it.start < totalDuration && time < it.start + it.duration / 2) return it.start;
+    const last = items.filter((it) => it.start < totalDuration).pop();
+    return last ? Math.min(totalDuration, last.end) : 0;
+  }, [props.libDrag, items, totalDuration, pps, scrollLeft, LANES_BOTTOM]);
+  props.dropTimeRef.current = (x: number, y: number) => {
+    const c = canvasRef.current;
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.top + LANES_BOTTOM) return null;
+    return Math.max(0, Math.min(totalDuration, (x - r.left - LEFT + scrollLeft) / pps));
+  };
 
   const playingTransition = player.target?.kind === "transition" ? player.target : null;
   const transitionHead = playingTransition && player.status === "playing" ? playingTransition.timelineStart + player.position : null;
@@ -269,28 +305,32 @@ export function ArrangementView(props: Props) {
       const w = (end - it.start) * pps;
       const y = laneY(i);
       const emph = selectedTrackId === null || selectedTrackId === it.trackId;
+      const isSel = selectedItem === i;
       ctx.globalAlpha = emph ? 1 : 0.35;
       ctx.fillStyle = withAlpha(color, selectedTrackId === it.trackId ? 0.24 : 0.12);
       roundRect(ctx, x, y, w, LANE_H, 4);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(color, 0.55);
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = isSel ? "#F2F5FA" : withAlpha(color, 0.55);
+      ctx.lineWidth = isSel ? 2 : 1;
       roundRect(ctx, x + 0.5, y + 0.5, w - 1, LANE_H - 1, 4);
       ctx.stroke();
+      ctx.lineWidth = 1;
 
       const peaks = track.peaks;
       const mid = y + LANE_H / 2 + 6;
       const amp = (LANE_H - 18) / 2;
       ctx.fillStyle = withAlpha(color, 0.85);
-      const fadeInEnd = i > 0 ? it.start + crossfade : it.start;
-      const fadeOutStart = i < items.length - 1 ? it.end - crossfade : Infinity;
+      const xin = it.xfIn;
+      const xout = items[i + 1]?.xfIn ?? 0;
+      const fadeInEnd = it.start + xin;
+      const fadeOutStart = i < items.length - 1 ? it.end - xout : Infinity;
       const px0 = Math.max(Math.floor(x), 0);
       const px1 = Math.min(Math.ceil(x + w), viewW);
       for (let px = px0; px < px1; px += 3) {
         const s = it.start + (px - x) / pps;
         let g = 1;
-        if (s < fadeInEnd && crossfade > 0) g *= Math.sin(((s - it.start) / crossfade) * (Math.PI / 2));
-        if (s > fadeOutStart && crossfade > 0) g *= Math.cos(((s - fadeOutStart) / crossfade) * (Math.PI / 2));
+        if (s < fadeInEnd && xin > 0) g *= Math.sin(((s - it.start) / xin) * (Math.PI / 2));
+        if (s > fadeOutStart && xout > 0) g *= Math.cos(((s - fadeOutStart) / xout) * (Math.PI / 2));
         let p = 0.08;
         if (peaks && peaks.length) {
           const a = Math.floor(((s - it.start) / it.duration) * peaks.length);
@@ -313,12 +353,12 @@ export function ArrangementView(props: Props) {
       ctx.globalAlpha = 1;
     }
 
-    const dragging = drag.current?.kind === "crossfade";
     for (const tr of transitions) {
       if (tr.end < t0 || tr.start > t1 || tr.start >= totalDuration) continue;
       const xs = X(tr.start);
       const xe = X(Math.min(tr.end, totalDuration));
-      const active = dragging || tr.index - 1 === selectedT || tr.index - 1 === hoverTransition || playingTransition?.index === tr.index;
+      // Only the transition you point at, select or drag is highlighted.
+      const active = dragT === tr.index || tr.index - 1 === selectedT || tr.index - 1 === hoverTransition || playingTransition?.index === tr.index;
       const top = RULER_H + PAD_Y;
       const h = LANE_H * 2 + LANE_GAP;
       if (xe - xs >= 1) {
@@ -424,6 +464,19 @@ export function ArrangementView(props: Props) {
     handle(X(fadeIn));
     handle(X(totalDuration - fadeOut));
 
+    // Where a track dragged from the library would be inserted.
+    if (insertAt !== null) {
+      const xi = Math.round(X(insertAt));
+      ctx.fillStyle = "#4B9DFF";
+      ctx.fillRect(xi - 1, RULER_H, 3, LANES_BOTTOM - RULER_H);
+      ctx.beginPath();
+      ctx.moveTo(xi - 6, RULER_H);
+      ctx.lineTo(xi + 7, RULER_H);
+      ctx.lineTo(xi + 0.5, RULER_H + 8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
     const xEnd = X(totalDuration);
     if (xEnd <= viewW) {
       ctx.fillStyle = "#F2F5FA";
@@ -442,7 +495,7 @@ export function ArrangementView(props: Props) {
       ctx.fill();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, transitions, totalDuration, crossfade, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedT, hoverTransition, playhead, playingTransition, range, xfLabel, fadeIn, fadeOut, bed, bedArrangement, LANE_H, CANVAS_H]);
+  }, [items, transitions, totalDuration, crossfade, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedT, hoverTransition, playhead, playingTransition, range, xfLabel, fadeIn, fadeOut, bed, bedArrangement, LANE_H, CANVAS_H, selectedItem, dragT, insertAt]);
 
   // ---------- interaction ----------
   const localX = (clientX: number) => clientX - canvasRef.current!.getBoundingClientRect().left;
@@ -476,6 +529,7 @@ export function ArrangementView(props: Props) {
     // playhead instead. Once zoomed in (≥ 2 px per second) the edges can be
     // grabbed — including a 0 s cut, which can be dragged open into a crossfade.
     if (xe - xs < 8 && pps < 2) return null;
+    if (maxTransitionXf(arrangement, tr.index) === 0) return null;
     if (xe - xs < 2 * EDGE_PX) return Math.abs(x - (xs + xe) / 2) <= EDGE_PX ? (x < (xs + xe) / 2 ? "start" : "end") : null;
     if (Math.abs(x - xe) <= EDGE_PX) return "end";
     if (Math.abs(x - xs) <= EDGE_PX) return "start";
@@ -492,6 +546,18 @@ export function ArrangementView(props: Props) {
     return null;
   };
 
+  const itemAt = (s: number, y: number): number | null => {
+    if (y < RULER_H + PAD_Y || y > LANES_BOTTOM) return null;
+    const lane = y < RULER_H + PAD_Y + LANE_H + LANE_GAP / 2 ? 0 : 1;
+    const it = items.find((x) => x.index % 2 === lane && x.start <= s && s <= Math.min(x.end, totalDuration));
+    return it ? it.index : null;
+  };
+
+  /**
+   * Ruler (top strip): click or drag moves the playhead.
+   * Lanes: drag selects a span, click selects a play, click on empty space
+   * clears the selection. Crossfade edges and fade handles can be dragged.
+   */
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
@@ -502,37 +568,43 @@ export function ArrangementView(props: Props) {
       drag.current = { kind: "fade", which: fh };
       return;
     }
-    if (y >= BED_Y) {
-      if (!bed) props.onAddBed();
-      else onSeek(s);
-      return;
-    }
     if (y <= RULER_H) {
       e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current = { kind: "range", anchor: s, startX: e.clientX, moved: false };
+      drag.current = { kind: "scrub" };
+      props.onScrub("start", s);
+      return;
+    }
+    if (y >= BED_Y) {
+      if (!bed) props.onAddBed();
       return;
     }
     const edge = edgeAt(e.clientX);
-    if (edge && props.maxCrossfade > 0) {
+    if (edge) {
+      const ti = transitionAt(s)!;
+      const tr = transitions[ti];
       e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current = { kind: "crossfade", edge, startX: e.clientX, xf0: crossfade };
-      setXfLabel({ x: localX(e.clientX), xf: crossfade });
+      drag.current = { kind: "crossfade", edge, startX: e.clientX, xf0: tr.crossfade, itemIndex: tr.index, max: maxTransitionXf(arrangement, tr.index) };
+      setDragT(tr.index);
+      setSelectedT(ti);
+      setXfLabel({ x: localX(e.clientX), xf: tr.crossfade });
       return;
     }
-    const ti = transitionAt(s);
-    if (ti !== null) {
-      setSelectedT(ti);
-      onPreviewTransition(transitions[ti].index);
-    } else {
-      onSeek(s);
-    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { kind: "select", anchor: s, startX: e.clientX, moved: false, item: itemAt(s, y), transition: transitionAt(s) };
   };
   const onPointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     const s = timeAt(e.clientX);
     const d = drag.current;
-    if (d?.kind === "range") {
+    if (d?.kind === "scrub") {
+      props.onScrub("move", s);
+      return;
+    }
+    if (d?.kind === "select") {
       if (Math.abs(e.clientX - d.startX) > 4) d.moved = true;
-      if (d.moved) onRange({ from: snap(Math.min(d.anchor, s)), to: snap(Math.max(d.anchor, s)) });
+      if (d.moved) {
+        props.onSelectItem(null);
+        onRange({ from: snap(Math.min(d.anchor, s)), to: snap(Math.max(d.anchor, s)) });
+      }
       return;
     }
     if (d?.kind === "fade") {
@@ -543,10 +615,11 @@ export function ArrangementView(props: Props) {
       return;
     }
     if (d?.kind === "crossfade") {
-      // Dragging the overlap wider (end edge right / start edge left) lengthens the crossfade.
+      // Dragging the overlap wider (end edge right / start edge left) lengthens this transition only.
       const dt = (e.clientX - d.startX) / pps;
-      const xf = Math.round(Math.max(0, Math.min(props.maxCrossfade, d.xf0 + (d.edge === "end" ? dt : -dt))));
-      if (xf !== crossfade) props.onCrossfade(xf);
+      const xf = Math.round(Math.max(0, Math.min(d.max, d.xf0 + (d.edge === "end" ? dt : -dt))));
+      const cur = arrangement.items[d.itemIndex]?.xfIn;
+      if (xf !== cur) props.onTransitionXf(d.itemIndex, xf);
       setXfLabel({ x: localX(e.clientX), xf });
       return;
     }
@@ -570,7 +643,7 @@ export function ArrangementView(props: Props) {
       setHoverTitle(t("arr.hoverRuler", { time: formatDuration(s) }));
       return;
     }
-    setHoverEdge(!!edgeAt(e.clientX) && props.maxCrossfade > 0);
+    setHoverEdge(!!edgeAt(e.clientX));
     const ti = transitionAt(s);
     setHoverTransition(ti);
     if (ti !== null) {
@@ -585,7 +658,8 @@ export function ArrangementView(props: Props) {
       );
       return;
     }
-    const it = items.find((x) => x.start <= s && s <= Math.min(x.end, totalDuration));
+    const ii = itemAt(s, y);
+    const it = ii !== null ? items[ii] : null;
     setHoverTitle(
       it
         ? t("arr.hoverItem", {
@@ -594,16 +668,39 @@ export function ArrangementView(props: Props) {
             start: formatDuration(it.start),
             end: formatDuration(Math.min(it.end, totalDuration)),
           })
-        : "",
+        : t("arr.hoverEmpty"),
     );
   };
   const onPointerUp = (e: PointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
     drag.current = null;
     setXfLabel(null);
-    if (d?.kind !== "range") return;
-    if (!d.moved) onSeek(timeAt(e.clientX));
-    else if (range && range.to - range.from < 1) onRange(null);
+    setDragT(null);
+    if (d?.kind === "scrub") {
+      props.onScrub("end", timeAt(e.clientX));
+      return;
+    }
+    if (d?.kind !== "select") return;
+    if (d.moved) {
+      if (range && range.to - range.from < 0.5) onRange(null);
+      return;
+    }
+    // A click: transition → select it; play → select the play; empty → clear.
+    onRange(null);
+    if (d.transition !== null && d.item === null) {
+      setSelectedT(d.transition);
+      props.onSelectItem(null);
+    } else props.onSelectItem(d.item);
+  };
+  const onDoubleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+    const y = e.clientY - e.currentTarget.getBoundingClientRect().top;
+    if (y <= RULER_H || y >= BED_Y) return;
+    const ti = transitionAt(timeAt(e.clientX));
+    if (ti !== null) onPreviewTransition(transitions[ti].index);
+    else {
+      const ii = itemAt(timeAt(e.clientX), y);
+      if (ii !== null) props.onEditTrack(items[ii].trackId);
+    }
   };
 
   const revealTransition = (ti: number) => {
@@ -688,6 +785,24 @@ export function ArrangementView(props: Props) {
                 <Button variant="ghost" size="sm" icon={<ZoomIn size={14} />} aria-label={t("arr.zoomIn")} disabled={zoom >= maxZoom} onClick={() => zoomAtPlayhead(2)} />
               </Tooltip>
             </div>
+            {selectedItem !== null && items[selectedItem] && (
+              <div className="sel-actions">
+                <span className="sel-actions__label">{t("arr.selectedPlay", { n: selectedItem + 1, name: tracksById.get(items[selectedItem].trackId)?.fileName ?? "" })}</span>
+                <Button variant="ghost" size="sm" icon={<SquarePen size={13} />} onClick={() => props.onEditTrack(items[selectedItem].trackId)}>
+                  {t("arr.editTrack")}
+                </Button>
+                <Button variant="ghost" size="sm" icon={<Trash2 size={13} />} onClick={() => props.onRemoveItem(selectedItem)}>
+                  {t("arr.removePlay")}
+                </Button>
+              </div>
+            )}
+            {range && (
+              <Tooltip content={t("arr.cutRangeTip")}>
+                <Button variant="secondary" size="sm" icon={<Scissors size={13} />} onClick={props.onCutRange}>
+                  {t("arr.cutRange")}
+                </Button>
+              </Tooltip>
+            )}
             {range && (
               <div className="range-chip tnum">
                 <span className="range-chip__label">{t("arr.range")}</span>
@@ -699,19 +814,37 @@ export function ArrangementView(props: Props) {
             )}
           </div>
 
+          <div className="arrangement__lanes">
+          <div className="lane-heads" style={{ height: CANVAS_H }} aria-hidden>
+            <div className="lane-head lane-head--ruler" style={{ height: RULER_H }} />
+            <div className="lane-head" style={{ top: RULER_H + PAD_Y, height: LANE_H }}>
+              <span className="lane-head__num">1</span>
+              <span className="lane-head__name">{t("arr.lane", { n: 1 })}</span>
+            </div>
+            <div className="lane-head" style={{ top: RULER_H + PAD_Y + LANE_H + LANE_GAP, height: LANE_H }}>
+              <span className="lane-head__num">2</span>
+              <span className="lane-head__name">{t("arr.lane", { n: 2 })}</span>
+            </div>
+            <div className="lane-head lane-head--bed" style={{ top: BED_Y, height: BED_H }}>
+              <Layers size={12} />
+              <span className="lane-head__name">{t("arr.bedLabel")}</span>
+            </div>
+          </div>
           <div ref={scrollRef} className="arrangement__scroll" onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}>
             <div style={{ width: contentW, height: CANVAS_H }}>
               <canvas
                 ref={canvasRef}
-                className={`arrangement__canvas${hoverEdge || drag.current?.kind === "crossfade" ? " is-resize" : hoverTransition !== null ? " is-pointer" : ""}`}
+                className={`arrangement__canvas${hoverEdge || drag.current?.kind === "crossfade" ? " is-resize" : hoverTransition !== null ? " is-pointer" : ""}${insertAt !== null ? " is-drop" : ""}`}
                 style={{ width: viewW, height: CANVAS_H }}
                 title={xfLabel ? "" : hoverTitle}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
+                onDoubleClick={onDoubleClick}
                 onPointerCancel={() => {
                   drag.current = null;
                   setXfLabel(null);
+                  setDragT(null);
                 }}
                 onPointerLeave={() => {
                   setHoverTransition(null);
@@ -731,6 +864,7 @@ export function ArrangementView(props: Props) {
                 <Spinner size={14} /> {t("arr.analyzing")}
               </div>
             )}
+          </div>
           </div>
 
           <div className="arrangement__minimap">
@@ -825,7 +959,8 @@ export function ArrangementView(props: Props) {
             customOrder={props.customOrder}
             modeLabel={props.modeLabel}
             onSeek={onSeek}
-            onEditOrder={props.onEditOrder}
+            onMoveItem={props.onMoveItem}
+            onRemoveItem={props.onRemoveItem}
             onResetOrder={props.onResetOrder}
           />
         </>

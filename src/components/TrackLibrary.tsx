@@ -29,6 +29,9 @@ interface Props {
   onStop: () => void;
   onEdit: (id: string) => void;
   onToggleLink: (id: string) => void;
+  /** Dragging a track out of the library (onto the timeline). */
+  onLibDrag: (d: { trackId: string; name: string; clientX: number; clientY: number } | null) => void;
+  onLibDrop: (trackId: string, clientX: number, clientY: number) => void;
   onPaste: () => void;
   onCollapse: () => void;
 }
@@ -94,7 +97,32 @@ function EmptyLibrary({ dragActive, disabled, onAdd }: { dragActive: boolean; di
   );
 }
 
-function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop, onEdit, onToggleLink }: Props) {
+function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop, onEdit, onToggleLink, onLibDrag, onLibDrop }: Props) {
+  // Drag a row (not its handle or buttons) onto the timeline to insert it there.
+  const outDrag = useRef<{ id: string; name: string; x: number; y: number; active: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const onRowPointerDown = (e: PointerEvent<HTMLLIElement>, t: Track) => {
+    if (e.button !== 0 || t.status !== "ready" || (e.target as Element).closest("button")) return;
+    outDrag.current = { id: t.id, name: t.fileName, x: e.clientX, y: e.clientY, active: false };
+    const move = (ev: globalThis.PointerEvent) => {
+      const d = outDrag.current;
+      if (!d) return;
+      if (!d.active && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 6) d.active = true;
+      if (d.active) onLibDrag({ trackId: d.id, name: d.name, clientX: ev.clientX, clientY: ev.clientY });
+    };
+    const up = (ev: globalThis.PointerEvent) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      const d = outDrag.current;
+      outDrag.current = null;
+      if (d?.active) {
+        suppressClick.current = true;
+        onLibDrop(d.id, ev.clientX, ev.clientY);
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const { t: tr } = useI18n();
   const [drag, setDrag] = useState<{ id: string; from: number; dy: number } | null>(null);
   const startY = useRef(0);
@@ -154,7 +182,14 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
             className={`track${selected ? " is-selected" : ""}${drag?.id === t.id ? " is-lifted" : ""}${t.status === "loading" ? " is-loading" : ""}${t.linkNext && i < tracks.length - 1 ? " is-linked" : ""}`}
             onDoubleClick={() => t.status === "ready" && onEdit(t.id)}
             style={{ transform: offset ? `translateY(${offset}px)` : undefined, ["--track" as string]: color }}
-            onClick={() => onSelect(selected ? null : t.id)}
+            onPointerDown={(e) => onRowPointerDown(e, t)}
+            onClick={() => {
+              if (suppressClick.current) {
+                suppressClick.current = false;
+                return;
+              }
+              onSelect(selected ? null : t.id);
+            }}
           >
             <button
               type="button"

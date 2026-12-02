@@ -1,4 +1,4 @@
-import type { Arrangement, ArrangementItem, Layer, MixSpec, PlaybackMode, ReadyTrack, Segment, Transition } from "./types";
+import type { Arrangement, ArrangementItem, Layer, MixSpec, OrderEntry, PlaybackMode, ReadyTrack, Segment, Transition } from "./types";
 
 /** Hard cap so tiny tracks + long mixes can never freeze the UI. */
 export const MAX_ITEMS = 20_000;
@@ -28,11 +28,29 @@ export function newSeed(): number {
 
 export const dbToGain = (db: number) => Math.pow(10, db / 20);
 
+/** Length of the kept parts joined with short crossfades. */
+export function keptDuration(keep: [number, number][] | null | undefined, fileDuration: number): number {
+  const k = keep?.filter(([a, b]) => b > a);
+  if (!k || k.length === 0) return fileDuration;
+  return k.reduce((s, [a, b]) => s + (b - a), 0) - (k.length - 1) * EDIT_CROSSFADE;
+}
+
 /** Playable length of a track after trimming/cutting. */
 export function trackDuration(t: ReadyTrack): number {
-  const keep = t.keep?.filter(([a, b]) => b > a);
-  if (!keep || keep.length === 0) return t.info.duration;
-  return keep.reduce((s, [a, b]) => s + (b - a), 0) - (keep.length - 1) * EDIT_CROSSFADE;
+  return keptDuration(t.keep, t.info.duration);
+}
+
+/** Position in the source file for a position inside the edited (cut) audio. */
+export function editedToFile(keep: [number, number][] | null | undefined, fileDuration: number, u: number): number {
+  const k = keep?.filter(([a, b]) => b > a);
+  if (!k || k.length === 0) return Math.max(0, Math.min(fileDuration, u));
+  let pos = 0;
+  for (let i = 0; i < k.length; i++) {
+    const [a, b] = k[i];
+    if (u <= pos + (b - a)) return a + Math.max(0, u - pos);
+    pos += b - a - EDIT_CROSSFADE;
+  }
+  return k[k.length - 1][1];
 }
 
 /** Track volume in dB including optional loudness matching. */
@@ -113,38 +131,42 @@ export function buildArrangement(
   seed: number,
   crossfade: number,
   targetSeconds: number,
-  customOrder?: string[] | null,
+  customOrder?: (OrderEntry | string)[] | null,
 ): Arrangement {
   const xf = Math.max(0, Math.min(crossfade, maxCrossfadeFor(tracks)));
   const items: ArrangementItem[] = [];
   const transitions: Transition[] = [];
   const byId = new Map(tracks.map((t, i) => [t.id, i]));
-  const order = customOrder?.filter((id) => byId.has(id)) ?? [];
+  const order: OrderEntry[] = (customOrder ?? []).map((e) => (typeof e === "string" ? { trackId: e } : e)).filter((e) => byId.has(e.trackId));
   if (tracks.length === 0 || targetSeconds <= 0) {
     return { items, transitions, totalDuration: Math.max(0, targetSeconds), crossfade: xf };
   }
   const units = linkUnits(tracks);
-  const gen: Iterator<number> =
+  const gen: Iterator<OrderEntry> =
     order.length > 0
       ? (function* () {
-          for (let i = 0; ; i++) yield byId.get(order[i % order.length])!;
+          for (let i = 0; ; i++) yield order[i % order.length];
         })()
       : (function* () {
           const unitGen = orderGenerator(units.length, mode, seed);
-          for (;;) yield* units[unitGen.next().value as number];
+          for (;;) for (const i of units[unitGen.next().value as number]) yield { trackId: tracks[i].id };
         })();
-  let t = 0;
   while (items.length < MAX_ITEMS) {
-    const track = tracks[gen.next().value as number];
-    const duration = trackDuration(track);
-    const item: ArrangementItem = { index: items.length, trackId: track.id, start: t, end: t + duration, duration };
+    const entry = gen.next().value as OrderEntry;
+    const track = tracks[byId.get(entry.trackId)!];
+    const keep = entry.keep ?? track.keep ?? null;
+    const duration = keptDuration(keep, track.info.duration);
     const prev = items[items.length - 1];
+    // Each transition may have its own crossfade; never more than half of either play.
+    const xfIn = prev ? Math.max(0, Math.min(entry.xfIn ?? xf, MAX_CROSSFADE, prev.duration / 2, duration / 2)) : 0;
+    const start = prev ? prev.end - xfIn : 0;
+    const override = entry.keep != null || entry.xfIn != null ? { keep: entry.keep, xfIn: entry.xfIn } : undefined;
+    const item: ArrangementItem = { index: items.length, trackId: track.id, start, end: start + duration, duration, keep, xfIn, override };
     if (prev) {
-      transitions.push({ index: item.index, fromTrackId: prev.trackId, toTrackId: track.id, start: item.start, end: prev.end });
+      transitions.push({ index: item.index, fromTrackId: prev.trackId, toTrackId: track.id, start: item.start, end: prev.end, crossfade: xfIn });
     }
     items.push(item);
     if (item.end >= targetSeconds) break;
-    t = item.end - xf;
   }
   return { items, transitions, totalDuration: targetSeconds, crossfade: xf };
 }
@@ -165,10 +187,11 @@ export interface MixOptions {
   bed?: BedLayer | null;
 }
 
-function segmentFor(t: ReadyTrack, matchLoudness: boolean, start?: number): Segment {
+function segmentFor(t: ReadyTrack, it: ArrangementItem, matchLoudness: boolean, start?: number, withXf = true): Segment {
   const s: Segment = { path: t.path, gain: round6(dbToGain(trackGainDb(t, matchLoudness))) };
-  if (t.keep && t.keep.length) s.keep = t.keep;
+  if (it.keep && it.keep.length) s.keep = it.keep;
   if (start) s.start = round6(start);
+  if (withXf) s.crossfadeIn = round6(it.xfIn);
   return s;
 }
 
@@ -180,6 +203,7 @@ function segmentFor(t: ReadyTrack, matchLoudness: boolean, start?: number): Segm
  */
 function layerRange(arrangement: Arrangement, tracksById: Map<string, ReadyTrack>, from: number, to: number, matchLoudness: boolean): Layer {
   const { items, crossfade: xf } = arrangement;
+  if (items.length === 0) return { segments: [], crossfade: xf, skip: 0 };
   let j = 0;
   while (j + 1 < items.length && items[j + 1].start <= from) j++;
   if (j > 0 && from < items[j - 1].end) j--;
@@ -188,11 +212,12 @@ function layerRange(arrangement: Arrangement, tracksById: Map<string, ReadyTrack
   let segStart = from - it.start;
   // The mixer holds back `xf` seconds as the tail of each segment; make sure
   // the whole tail is rendered so the next crossfade is exact.
-  if (hasNext && it.duration - segStart < xf) segStart = Math.max(0, it.duration - xf);
+  const holdBack = hasNext ? items[j + 1].xfIn : 0;
+  if (hasNext && it.duration - segStart < holdBack) segStart = Math.max(0, it.duration - holdBack);
   const skip = from - it.start - segStart;
-  const segments: Segment[] = [segmentFor(tracksById.get(it.trackId)!, matchLoudness, segStart)];
+  const segments: Segment[] = [segmentFor(tracksById.get(it.trackId)!, it, matchLoudness, segStart, false)];
   for (let k = j + 1; k < items.length && items[k].start < to; k++) {
-    segments.push(segmentFor(tracksById.get(items[k].trackId)!, matchLoudness));
+    segments.push(segmentFor(tracksById.get(items[k].trackId)!, items[k], matchLoudness));
   }
   return { segments, crossfade: xf, skip: round6(skip) };
 }
@@ -252,4 +277,91 @@ export function transitionPreviewSpec(
   const from = Math.max(0, transition.start - PREVIEW_LEAD);
   const to = Math.min(arrangement.totalDuration, transition.end + PREVIEW_TAIL);
   return { spec: rangeSpec(arrangement, tracksById, from, to, opts), timelineStart: from };
+}
+
+// ---------------------------------------------------------------------------
+// Timeline editing. Each operation turns the current arrangement into an
+// explicit play order (keeping per-play changes) so the result is stable.
+// ---------------------------------------------------------------------------
+
+/** The plays that are heard, as an editable order with their per-play changes. */
+export function entriesFrom(arrangement: Arrangement): OrderEntry[] {
+  return arrangement.items
+    .filter((it) => it.start < arrangement.totalDuration)
+    .map((it) => {
+      const e: OrderEntry = { trackId: it.trackId };
+      if (it.override?.keep != null) e.keep = it.override.keep;
+      if (it.override?.xfIn != null) e.xfIn = it.override.xfIn;
+      return e;
+    });
+}
+
+/**
+ * Removes the timeline span [a, b] from every play it touches (ripple delete:
+ * everything after it moves left). Plays left shorter than 2 s are removed.
+ */
+export function cutTimeline(arrangement: Arrangement, tracksById: Map<string, ReadyTrack>, a: number, b: number, cutOut: (keep: [number, number][] | null | undefined, dur: number, sel: [number, number]) => [number, number][] | null | undefined): OrderEntry[] {
+  const entries = entriesFrom(arrangement);
+  const out: OrderEntry[] = [];
+  entries.forEach((e, i) => {
+    const it = arrangement.items[i];
+    const s0 = Math.max(a, it.start);
+    const s1 = Math.min(b, it.end);
+    if (s1 - s0 < 0.05) {
+      out.push(e);
+      return;
+    }
+    const t = tracksById.get(it.trackId)!;
+    const dur = t.info.duration;
+    const f0 = editedToFile(it.keep, dur, s0 - it.start);
+    const f1 = editedToFile(it.keep, dur, s1 - it.start);
+    const next = cutOut(it.keep, dur, [f0, f1]);
+    if (next === undefined) return; // nothing useful left: drop this play
+    out.push({ ...e, keep: next ?? [[0, dur]] });
+  });
+  return out;
+}
+
+/** Inserts a play of `trackId` at timeline position `t` (before or after the play under it). */
+export function insertAt(arrangement: Arrangement, trackId: string, t: number): OrderEntry[] {
+  const entries = entriesFrom(arrangement);
+  let i = entries.length;
+  for (let k = 0; k < entries.length; k++) {
+    const it = arrangement.items[k];
+    if (t < it.start + it.duration / 2) {
+      i = k;
+      break;
+    }
+  }
+  entries.splice(i, 0, { trackId });
+  return entries;
+}
+
+export function removeAt(arrangement: Arrangement, index: number): OrderEntry[] {
+  const entries = entriesFrom(arrangement);
+  if (entries.length > 1) entries.splice(index, 1);
+  return entries;
+}
+
+export function moveEntry(arrangement: Arrangement, from: number, to: number): OrderEntry[] {
+  const entries = entriesFrom(arrangement);
+  if (from === to || to < 0 || to >= entries.length) return entries;
+  const [e] = entries.splice(from, 1);
+  entries.splice(to, 0, e);
+  return entries;
+}
+
+/** Sets the crossfade of one transition (into play `itemIndex`). */
+export function setTransitionXf(arrangement: Arrangement, itemIndex: number, xf: number): OrderEntry[] {
+  const entries = entriesFrom(arrangement);
+  if (entries[itemIndex]) entries[itemIndex] = { ...entries[itemIndex], xfIn: xf };
+  return entries;
+}
+
+/** Largest crossfade allowed for one transition. */
+export function maxTransitionXf(arrangement: Arrangement, itemIndex: number): number {
+  const a = arrangement.items[itemIndex - 1];
+  const b = arrangement.items[itemIndex];
+  if (!a || !b) return 0;
+  return Math.floor(Math.min(MAX_CROSSFADE, a.duration / 2, b.duration / 2));
 }
