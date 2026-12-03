@@ -395,8 +395,14 @@ impl FfmpegDecoder {
         } else {
             // Several kept parts (something was cut out of the middle): join them
             // with short crossfades inside FFmpeg, then apply the in-point/length.
+            // Parts wholly before the in-point are skipped and the input is seeked,
+            // so playing from minute 6 doesn't decode minutes 0-6 first.
+            let (seek, parts, start) = prune_keep(&keep, seg.start, seg.duration);
+            if seek > 0.0 {
+                cmd.args(["-ss", &format!("{:.6}", seek)]);
+            }
             cmd.arg("-i").arg(&seg.path);
-            cmd.args(["-filter_complex", &keep_filter(&keep, seg.start, seg.duration), "-map", "[out]"]);
+            cmd.args(["-filter_complex", &keep_filter(&parts, start, seg.duration), "-map", "[out]"]);
         }
         cmd.args(["-vn", "-ac", "2", "-ar", &sample_rate.to_string(), "-f", "f32le", "pipe:1"]);
         let mut child = cmd
@@ -409,6 +415,38 @@ impl FfmpegDecoder {
         let stderr = Some(spawn_stderr_reader(child.stderr.take().unwrap()));
         Ok(Self { child, stdout, stderr, pending: Vec::new(), bytes: vec![0u8; CHUNK_FRAMES * CHANNELS * 4], path: seg.path.clone() })
     }
+}
+
+/// Drops kept parts that the span [start, start + duration) (edited seconds)
+/// does not need. Returns the file time to seek the input to, the remaining
+/// parts relative to that time, and the in-point within them. Leading parts go
+/// only when the span starts after the crossfade into the next part, where the
+/// joined audio is exactly that next part, so the result sounds the same.
+pub fn prune_keep(parts: &[[f64; 2]], start: f64, duration: Option<f64>) -> (f64, Vec<[f64; 2]>, f64) {
+    let xf = EDIT_CROSSFADE_SECONDS;
+    // Edited position where each part begins.
+    let mut pos = Vec::with_capacity(parts.len());
+    let mut p = 0.0;
+    for r in parts {
+        pos.push(p);
+        p += (r[1] - r[0]) - xf;
+    }
+    let mut first = 0;
+    for i in 1..parts.len() {
+        if pos[i] + xf <= start {
+            first = i;
+        }
+    }
+    let mut last = parts.len() - 1;
+    if let Some(d) = duration {
+        let end = start + d;
+        while last > first && pos[last] >= end {
+            last -= 1;
+        }
+    }
+    let seek = parts[first][0];
+    let kept = parts[first..=last].iter().map(|r| [r[0] - seek, r[1] - seek]).collect();
+    (seek, kept, start - pos[first])
 }
 
 /// FFmpeg filter graph that keeps `parts` of the input (file seconds), joins
@@ -586,6 +624,30 @@ impl Drop for FfmpegEncoder {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    #[test]
+    fn skips_parts_before_the_in_point_and_after_the_end() {
+        let parts = [[0.0, 60.0], [70.0, 130.0], [140.0, 200.0]];
+        let xf = EDIT_CROSSFADE_SECONDS;
+        // Part 2 starts at edited 120 - 2*xf; play 10 s from edited 125.
+        let (seek, kept, start) = prune_keep(&parts, 125.0, Some(10.0));
+        assert_eq!(seek, 140.0);
+        assert_eq!(kept, vec![[0.0, 60.0]]);
+        assert!((start - (125.0 - (120.0 - 2.0 * xf))).abs() < 1e-9);
+        // From the start, only the first two parts are needed for 65 s.
+        let (seek, kept, start) = prune_keep(&parts, 0.0, Some(65.0));
+        assert_eq!((seek, start), (0.0, 0.0));
+        assert_eq!(kept.len(), 2);
+        // Inside a crossfade both sides stay.
+        let (seek, kept, _) = prune_keep(&parts, 60.0 - xf + xf / 2.0, Some(1.0));
+        assert_eq!(seek, 0.0);
+        assert_eq!(kept.len(), 2);
     }
 }
 
@@ -816,5 +878,51 @@ mod tests {
             assert!(rms(45.0, 3.0) > 0.01, "{ext}: the cut clip should sound");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod real_ffmpeg_tests {
+    use super::*;
+    use std::io::Read;
+    use std::time::Instant;
+
+    fn read_all(mut d: FfmpegDecoder) -> Vec<f32> {
+        let mut out = Vec::new();
+        while d.read(&mut out, 4096).unwrap() > 0 {}
+        d.finish().unwrap();
+        out
+    }
+
+    /// Needs BRNV_FFMPEG and a sample file: `cargo test --lib -- --ignored`.
+    #[test]
+    #[ignore]
+    fn pruned_cut_track_sounds_the_same_and_is_faster() {
+        let path = std::env::var("BRNV_SAMPLE").expect("BRNV_SAMPLE");
+        let keep = vec![[0.0, 30.0], [40.0, 100.0], [110.0, 180.0]];
+        let (start, dur) = (130.0, 4.0);
+        // Old way: decode from the file start through the whole filter.
+        let t0 = Instant::now();
+        let mut cmd = command(Tool::Ffmpeg).unwrap();
+        cmd.args(["-nostdin", "-loglevel", "error", "-i", &path, "-filter_complex", &keep_filter(&keep, start, Some(dur)), "-map", "[out]"]);
+        cmd.args(["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le", "pipe:1"]).stdout(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let mut bytes = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut bytes).unwrap();
+        child.wait().unwrap();
+        let old_ms = t0.elapsed().as_millis();
+        let old: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        // New way.
+        let t1 = Instant::now();
+        let seg = Segment { path: path.clone(), start, duration: Some(dur), keep: Some(keep.clone()) };
+        let new = read_all(FfmpegDecoder::spawn(&seg, 44100).unwrap());
+        let new_ms = t1.elapsed().as_millis();
+        let n = old.len().min(new.len());
+        let peak = old.iter().fold(0f32, |m, x| m.max(x.abs()));
+        let diff = old[..n].iter().zip(&new[..n]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        println!("old {old_ms} ms, new {new_ms} ms, frames {}/{}, peak {peak}, max diff {diff}", old.len() / 2, new.len() / 2);
+        assert!(peak > 0.01);
+        assert!((old.len() as i64 - new.len() as i64).abs() <= 2 * 64);
+        assert!(diff < 0.02, "max diff {diff}");
     }
 }

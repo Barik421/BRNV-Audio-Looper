@@ -196,3 +196,10 @@
 }
 .link-banner span { flex: 1; min-width: 0; line-height: 1.35; }
 .link-banner svg { flex: none; color: var(--accent-hover); }
+
+/* Badges never get cut; the sample rate gives way first. */
+.track__meta > * { flex-shrink: 0; }
+.track__meta > .track__rate { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 340px) {
+  .track.is-grouped .track__rate { display: none; }
+}

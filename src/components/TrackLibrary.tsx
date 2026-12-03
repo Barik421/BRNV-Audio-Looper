@@ -250,8 +250,13 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
                   )}
                   {t.gainDb !== 0 && <span className="track__badge track__badge--gain">{t.gainDb > 0 ? "+" : ""}{t.gainDb} dB</span>}
                   {t.groupId && (
-                    <span className="track__badge track__badge--group" style={{ ["--g" as string]: groupColor(groupNo.get(t.groupId)!) }} title={tr("lib.groupTip")}>
-                      <Link2 size={9} /> {tr("lib.group", { n: groupNo.get(t.groupId)! })}
+                    <span
+                      className="track__badge track__badge--group"
+                      style={{ ["--g" as string]: groupColor(groupNo.get(t.groupId)!) }}
+                      title={`${tr("lib.group", { n: groupNo.get(t.groupId)! })} — ${tr("lib.groupTip")}`}
+                      aria-label={tr("lib.group", { n: groupNo.get(t.groupId)! })}
+                    >
+                      <Link2 size={9} /> {groupNo.get(t.groupId)!}
                     </span>
                   )}
                   {t.info.sampleRate > 0 && <span className="track__rate">{(t.info.sampleRate / 1000).toFixed(1).replace(/\.0$/, "")} kHz</span>}

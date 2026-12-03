@@ -99,6 +99,8 @@ export function ArrangementView(props: Props) {
   const [scrollLeft, setScrollLeft] = useState(0);
   const [zoom, setZoom] = useState(1); // 1 = fit
   const pendingScroll = useRef<number | null>(null);
+  // When the user last moved the view (minimap, wheel); auto-follow waits.
+  const manualAt = useRef(0);
   const [hover, setHover] = useState<Hit | null>(null);
   const [hoverTitle, setHoverTitle] = useState("");
   const [selectedO, setSelectedO] = useState(0);
@@ -296,9 +298,11 @@ export function ArrangementView(props: Props) {
       const ax = e.clientX - rect.left;
       const at = (el.scrollLeft + ax - LEFT) / pps;
       const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : e.ctrlKey ? 0.01 : 0.002));
+      manualAt.current = performance.now();
       zoomTo(zoom * factor, at, ax);
     } else {
       // Horizontal swipe, or Shift + wheel, moves along the timeline.
+      manualAt.current = performance.now();
       setScroll(el.scrollLeft + (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX));
     }
   };
@@ -325,12 +329,31 @@ export function ArrangementView(props: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [hasTracks, zoomAtPlayhead, zoomFit]);
 
-  // Follow the playhead while the mix plays (only matters when zoomed in).
+  // Follow the playhead while the mix plays (only matters when zoomed in): turn
+  // the page when it runs off the right edge. If you moved the view somewhere
+  // else (minimap, wheel), it stays there instead of jumping back.
+  // Only when playback itself carries the playhead across the edge — never
+  // while (or right after) you move the view yourself, so it doesn't snap.
+  const prevFollow = useRef(mix.position);
   useEffect(() => {
-    if (!mix.playing || !zoomed) return;
+    const prev = prevFollow.current;
+    prevFollow.current = mix.position;
+    if (!mix.playing || !zoomed || performance.now() - manualAt.current < 1500) return;
+    const edge = scrollLeft + viewW - 48;
     const x = LEFT + mix.position * pps;
-    if (x < scrollLeft + 24 || x > scrollLeft + viewW - 48) setScroll(x - viewW / 3);
-  }, [mix.playing, mix.position, pps, zoomed, scrollLeft, viewW, setScroll]);
+    if (LEFT + prev * pps <= edge && x > edge && mix.position > prev) setScroll(x - viewW / 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mix.position]);
+  // A jump of the playhead (seek from the list, Home, I/O…) brings it into view.
+  const lastPos = useRef(mix.position);
+  useEffect(() => {
+    const jumped = Math.abs(mix.position - lastPos.current) > 1.5;
+    lastPos.current = mix.position;
+    if (!jumped || !zoomed) return;
+    const x = LEFT + mix.position * pps;
+    if (x < scrollLeft || x > scrollLeft + viewW) setScroll(x - viewW / 3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mix.position]);
 
   const hoverClip = hover && "id" in hover ? hover.id : null;
   const activeOverlap = hover && (hover.kind === "clip" || hover.kind === "lane") ? hover.overlap : null;
@@ -1026,11 +1049,11 @@ export function ArrangementView(props: Props) {
               <span>{formatDuration(totalDuration)}</span>
             </div>
             <div className="arrangement__zoom" role="group" aria-label={t("arr.zoomGroup")}>
-              <Tooltip content={t("arr.zoomOut")}>
-                <Button variant="ghost" size="sm" icon={<Minus size={14} />} aria-label={t("arr.zoomOut")} disabled={!zoomed} onClick={() => zoomAtPlayhead(0.5)} />
-              </Tooltip>
               <Tooltip content={t("arr.zoomIn")}>
                 <Button variant="ghost" size="sm" icon={<Plus size={14} />} aria-label={t("arr.zoomIn")} disabled={zoom >= maxZoom} onClick={() => zoomAtPlayhead(2)} />
+              </Tooltip>
+              <Tooltip content={t("arr.zoomOut")}>
+                <Button variant="ghost" size="sm" icon={<Minus size={14} />} aria-label={t("arr.zoomOut")} disabled={!zoomed} onClick={() => zoomAtPlayhead(0.5)} />
               </Tooltip>
               <Tooltip content={t("arr.zoomFit")}>
                 <Button variant="ghost" size="sm" icon={<MoveHorizontal size={15} />} aria-label={t("arr.zoomFit")} disabled={!zoomed} onClick={zoomFit} />
@@ -1154,8 +1177,12 @@ export function ArrangementView(props: Props) {
               playhead={playhead}
               range={range}
               label={t("arr.minimap")}
-              onPan={(center) => setScroll(LEFT + center * pps - viewW / 2)}
+              onPan={(center) => {
+                manualAt.current = performance.now();
+                setScroll(LEFT + center * pps - viewW / 2);
+              }}
               onView={(start, end) => {
+                manualAt.current = performance.now();
                 // Resize the minimap window = zoom so that exactly [start, end] fits.
                 const z = Math.min(maxZoom, Math.max(1, totalDuration / Math.max(1, end - start)));
                 const npps = Math.min(MAX_PPS, fitPps * z);

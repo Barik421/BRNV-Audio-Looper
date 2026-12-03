@@ -14,6 +14,8 @@ pub struct Jobs {
     exports: Mutex<HashMap<String, Arc<AtomicBool>>>,
     preview_cancel: Mutex<Option<Arc<AtomicBool>>>,
     preview_counter: AtomicU64,
+    /// The playback chunk being rendered; a newer one (after a seek) cancels it.
+    render_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 #[derive(Deserialize)]
@@ -213,16 +215,23 @@ impl Sink for PcmSink {
 /// arrangement in consecutive chunks) and returns interleaved stereo f32 PCM.
 /// No files are written. Same engine as the export, so playback matches it.
 #[tauri::command]
-pub async fn render_pcm(mix: MixSpec) -> Result<tauri::ipc::Response, String> {
+pub async fn render_pcm(mix: MixSpec, jobs: State<'_, Jobs>) -> Result<tauri::ipc::Response, String> {
     if mix.total_duration > 60.0 {
         return Err("Playback chunks are limited to 60 seconds.".into());
+    }
+    // The player renders one chunk at a time, so a render that is still running
+    // when a new one arrives belongs to an old position (a seek): stop it.
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(prev) = jobs.render_cancel.lock().unwrap().replace(cancel.clone()) {
+        prev.store(true, Ordering::Relaxed);
     }
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let frames = (mix.total_duration * mix.sample_rate as f64).round() as usize;
         let mut sink = PcmSink(Vec::with_capacity(frames * mixer::CHANNELS * 4));
-        let never = AtomicBool::new(false);
-        mixer::mix(&mix, &FfmpegSourceFactory, &mut sink as &mut dyn Sink, &never, &mut |_, _| {})?;
-        Ok(sink.0)
+        match mixer::mix(&mix, &FfmpegSourceFactory, &mut sink as &mut dyn Sink, &cancel, &mut |_, _| {})? {
+            mixer::MixOutcome::Cancelled => Err("cancelled".into()),
+            _ => Ok(sink.0),
+        }
     })
     .await
     .map_err(|e| e.to_string())??;
