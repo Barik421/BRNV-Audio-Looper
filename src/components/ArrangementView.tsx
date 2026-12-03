@@ -129,9 +129,26 @@ export function ArrangementView(props: Props) {
   const nameOf = (trackId: string) => tracksById.get(trackId)?.fileName ?? "";
   /** A lane takes the color of the first track placed on it. */
   const laneColor = (l: number) => {
-    const c = timeline.clips.find((c) => c.lane === l);
-    const tr = c && tracksById.get(c.trackId);
-    return tr ? trackColor(tr.colorIndex) : "#35445A";
+    const first = (lane: number) => {
+      const c = timeline.clips.find((c) => c.lane === lane);
+      const tr = c && tracksById.get(c.trackId);
+      return tr ? trackColor(tr.colorIndex) : null;
+    };
+    // An empty lane gets its own color, one no other lane is showing yet.
+    const colors = Array.from({ length: timeline.lanes }, (_, i) => first(i));
+    const used = new Set(colors.filter(Boolean));
+    for (let i = 0; i <= l; i++) {
+      if (colors[i]) continue;
+      let pick = trackColor(i);
+      for (let k = 0; k < 16; k++)
+        if (!used.has(trackColor(i + k))) {
+          pick = trackColor(i + k);
+          break;
+        }
+      colors[i] = pick;
+      used.add(pick);
+    }
+    return colors[l]!;
   };
 
   const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - LEFT * 2) / totalDuration : 1;
@@ -347,7 +364,7 @@ export function ArrangementView(props: Props) {
     // Lanes: soft rounded beds; empty space in them is silence.
     for (let l = 0; l < lanes; l++) {
       ctx.fillStyle = l % 2 ? "rgba(242,245,250,0.028)" : "rgba(242,245,250,0.018)";
-      roundRect(ctx, 2, laneY(l) - 1, viewW - 4, LANE_H + 2, 9);
+      roundRect(ctx, 0, laneY(l), viewW, LANE_H, 4);
       ctx.fill();
     }
     for (let s = Math.max(0, Math.floor(t0 / step) * step); s <= Math.min(t1, totalDuration); s += step) {
@@ -375,7 +392,7 @@ export function ArrangementView(props: Props) {
       ctx.fillStyle = "rgba(75,157,255,0.09)";
       ctx.fillRect(xs, RULER_H, xe - xs, LANES_BOTTOM - RULER_H);
       ctx.fillStyle = "rgba(75,157,255,0.45)";
-      roundRect(ctx, xs, 3, xe - xs, RULER_H - 8, 6);
+      roundRect(ctx, xs, 3, xe - xs, RULER_H - 8, 3);
       ctx.fill();
       ctx.fillStyle = "rgba(112,184,255,0.8)";
       ctx.fillRect(Math.round(xs), RULER_H, 1.5, LANES_BOTTOM - RULER_H);
@@ -395,7 +412,7 @@ export function ArrangementView(props: Props) {
       const isSel = selectedClip === c.id;
       const f = fades.get(c.id) ?? { fadeIn: 0, fadeOut: 0 };
       const hov = hoverClip === c.id;
-      const R = Math.min(8, LANE_H / 4);
+      const R = 4;
       ctx.globalAlpha = emph ? 1 : 0.35;
       // Selected clips float on a soft colored glow.
       if (isSel) {
@@ -517,54 +534,11 @@ export function ArrangementView(props: Props) {
       const xs = X(o.start);
       const xe = X(Math.min(o.end, totalDuration));
       const active = o.index === selectedO || o.index === activeOverlap || playingTransition?.index === o.index;
-      const ww = Math.max(1, xe - xs);
-      // A soft glow over the blend…
-      const glow = ctx.createLinearGradient(xs, 0, xe, 0);
-      const a0 = active ? 0.2 : 0.06;
-      glow.addColorStop(0, `rgba(112,184,255,0)`);
-      glow.addColorStop(0.5, `rgba(112,184,255,${a0})`);
-      glow.addColorStop(1, `rgba(112,184,255,0)`);
-      ctx.fillStyle = glow;
-      roundRect(ctx, xs, top, ww, bottom - top, 8);
-      ctx.fill();
-      // …and the crossfade itself: one track bows out while the other rises.
-      if (ww > 10) {
-        const pad = 6;
-        const yt = top + pad;
-        const yb = bottom - pad;
-        ctx.lineCap = "round";
-        ctx.lineWidth = active ? 2 : 1.5;
-        for (const rising of [false, true]) {
-          ctx.strokeStyle = active ? "#70B8FF" : "rgba(242,245,250,0.38)";
-          ctx.beginPath();
-          for (let k = 0; k <= 20; k++) {
-            const u = k / 20;
-            const g = rising ? Math.sin((u * Math.PI) / 2) : Math.cos((u * Math.PI) / 2);
-            const px = xs + ww * u;
-            const py = yb - g * (yb - yt);
-            if (k === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          }
-          ctx.stroke();
-        }
-        ctx.lineWidth = 1;
-        ctx.lineCap = "butt";
-        if (active) {
-          const cx = xs + ww / 2;
-          const cy = yb - Math.SQRT1_2 * (yb - yt);
-          ctx.fillStyle = "#0C1018";
-          ctx.beginPath();
-          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "#70B8FF";
-          ctx.beginPath();
-          ctx.arc(cx, cy, 3, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else {
-        ctx.fillStyle = active ? "#70B8FF" : "rgba(155,170,188,0.4)";
-        ctx.fillRect(Math.round(xs), top, 1.5, bottom - top);
-      }
+      ctx.fillStyle = active ? "rgba(112,184,255,0.16)" : "rgba(242,245,250,0.05)";
+      ctx.fillRect(xs, top, Math.max(1, xe - xs), bottom - top);
+      ctx.fillStyle = active ? "#70B8FF" : "rgba(155,170,188,0.4)";
+      ctx.fillRect(Math.round(xs), top - 3, active ? 2 : 1, bottom - top + 6);
+      ctx.fillRect(Math.round(xe) - (active ? 1 : 0), top - 3, active ? 2 : 1, bottom - top + 6);
     }
 
     // Where a track dragged from the library would land.
@@ -574,12 +548,12 @@ export function ArrangementView(props: Props) {
       const y = laneY(libDrop.lane);
       const lc = trackColor(libDrop.track.colorIndex);
       ctx.fillStyle = withAlpha(lc, 0.22);
-      roundRect(ctx, x, y, w, LANE_H, 8);
+      roundRect(ctx, x, y, w, LANE_H, 4);
       ctx.fill();
       ctx.strokeStyle = withAlpha(lc, 0.9);
       ctx.lineWidth = 1.5;
       ctx.setLineDash([6, 5]);
-      roundRect(ctx, x + 0.75, y + 0.75, w - 1.5, LANE_H - 1.5, 8);
+      roundRect(ctx, x + 0.75, y + 0.75, w - 1.5, LANE_H - 1.5, 4);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.lineWidth = 1;

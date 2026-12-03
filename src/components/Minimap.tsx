@@ -84,7 +84,7 @@ export function Minimap({
       }
       ctx.fillStyle = "rgba(112,184,255,0.08)";
       ctx.beginPath();
-      ctx.roundRect(vx + 0.5, 0.5, vw - 1, H - 1, 6);
+      ctx.roundRect(vx + 0.5, 0.5, vw - 1, H - 1, 3);
       ctx.fill();
       ctx.strokeStyle = zoomed ? "rgba(112,184,255,0.85)" : "rgba(155,170,188,0.4)";
       ctx.lineWidth = 1.5;
