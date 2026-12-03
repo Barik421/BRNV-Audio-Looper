@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, CircleHelp, Expand, Headphones, Maximize2, Minimize, Pause, Play, Plus, Scissors, SquarePen, Square, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Expand, Headphones, Lightbulb, Minimize, Minus, MoveHorizontal, Pause, Pencil, Play, Plus, Scissors, Square, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent } from "react";
 import { useI18n } from "../i18n";
 import { trackColor, withAlpha } from "../lib/colors";
@@ -127,6 +127,12 @@ export function ArrangementView(props: Props) {
   const clipById = useMemo(() => new Map(tl.clips.map((c) => [c.id, c])), [tl]);
   const ordered = useMemo(() => clipsInOrder(timeline, totalDuration), [timeline, totalDuration]);
   const nameOf = (trackId: string) => tracksById.get(trackId)?.fileName ?? "";
+  /** A lane takes the color of the first track placed on it. */
+  const laneColor = (l: number) => {
+    const c = timeline.clips.find((c) => c.lane === l);
+    const tr = c && tracksById.get(c.trackId);
+    return tr ? trackColor(tr.colorIndex) : "#35445A";
+  };
 
   const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - LEFT * 2) / totalDuration : 1;
   const maxZoom = Math.max(1, MAX_PPS / fitPps);
@@ -221,14 +227,43 @@ export function ArrangementView(props: Props) {
     },
     [maxZoom, fitPps],
   );
+  // Buttons, keys and "fit" glide to the new zoom instead of jumping.
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const zoomAnim = useRef(0);
+  const animateZoom = useCallback(
+    (target: number, anchorT: number, anchorX: number) => {
+      cancelAnimationFrame(zoomAnim.current);
+      const from = zoomRef.current;
+      const to = Math.min(maxZoom, Math.max(1, target));
+      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      if (reduce || Math.abs(Math.log(to / from)) < 0.01) {
+        zoomTo(to, anchorT, anchorX);
+        return;
+      }
+      const start = performance.now();
+      const step = (now: number) => {
+        const u = Math.min(1, (now - start) / 220);
+        const e = 1 - Math.pow(1 - u, 3);
+        zoomTo(from * Math.pow(to / from, e), anchorT, anchorX);
+        if (u < 1) zoomAnim.current = requestAnimationFrame(step);
+      };
+      zoomAnim.current = requestAnimationFrame(step);
+    },
+    [maxZoom, zoomTo],
+  );
+  useEffect(() => () => cancelAnimationFrame(zoomAnim.current), []);
   /** Buttons and keys zoom around the playhead (kept in place, or centred if off-screen). */
   const zoomAtPlayhead = useCallback(
     (factor: number) => {
       const x = LEFT + playhead * pps - scrollLeft;
-      zoomTo(zoom * factor, playhead, x >= 0 && x <= viewW ? x : viewW / 2);
+      animateZoom(zoom * factor, playhead, x >= 0 && x <= viewW ? x : viewW / 2);
     },
-    [playhead, pps, scrollLeft, viewW, zoom, zoomTo],
+    [playhead, pps, scrollLeft, viewW, zoom, animateZoom],
   );
+  const zoomFit = useCallback(() => {
+    animateZoom(1, Math.max(0, (scrollLeft + viewW / 2 - LEFT) / pps), viewW / 2);
+  }, [animateZoom, scrollLeft, viewW, pps]);
 
   // Wheel / touchpad: native non-passive listener so we can preventDefault.
   const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
@@ -265,13 +300,13 @@ export function ArrangementView(props: Props) {
       if (e.defaultPrevented || !hasTracks || e.altKey || (el instanceof Element && el.closest("input, textarea, select, dialog"))) return;
       if (e.code === "Equal" || e.code === "NumpadAdd") zoomAtPlayhead(2);
       else if (e.code === "Minus" || e.code === "NumpadSubtract") zoomAtPlayhead(0.5);
-      else if (e.code === "Backslash" || (e.code === "Digit0" && e.ctrlKey)) setZoom(1);
+      else if (e.code === "Backslash" || (e.code === "Digit0" && e.ctrlKey)) zoomFit();
       else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hasTracks, zoomAtPlayhead]);
+  }, [hasTracks, zoomAtPlayhead, zoomFit]);
 
   // Follow the playhead while the mix plays (only matters when zoomed in).
   useEffect(() => {
@@ -302,40 +337,49 @@ export function ArrangementView(props: Props) {
     const step = TICK_STEPS.find((s) => s * pps >= 84) ?? 7200;
     ctx.font = font;
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#141C29";
+    const rulerBg = ctx.createLinearGradient(0, 0, 0, RULER_H);
+    rulerBg.addColorStop(0, "rgba(27,38,53,0.9)");
+    rulerBg.addColorStop(1, "rgba(20,28,41,0.6)");
+    ctx.fillStyle = rulerBg;
     ctx.fillRect(0, 0, viewW, RULER_H);
-    ctx.fillStyle = "#293547";
+    ctx.fillStyle = "rgba(53,68,90,0.6)";
     ctx.fillRect(0, RULER_H - 1, viewW, 1);
-    // Lane backgrounds: empty space is silence.
+    // Lanes: soft rounded beds; empty space in them is silence.
     for (let l = 0; l < lanes; l++) {
-      ctx.fillStyle = "rgba(242,245,250,0.025)";
-      ctx.fillRect(0, laneY(l), viewW, LANE_H);
+      ctx.fillStyle = l % 2 ? "rgba(242,245,250,0.028)" : "rgba(242,245,250,0.018)";
+      roundRect(ctx, 2, laneY(l) - 1, viewW - 4, LANE_H + 2, 9);
+      ctx.fill();
     }
     for (let s = Math.max(0, Math.floor(t0 / step) * step); s <= Math.min(t1, totalDuration); s += step) {
       const x = Math.round(X(s)) + 0.5;
-      ctx.fillStyle = "#35445A";
-      ctx.fillRect(x, RULER_H - 8, 1, 8);
-      ctx.fillStyle = "rgba(53,68,90,0.35)";
-      ctx.fillRect(x, RULER_H, 1, CANVAS_H - RULER_H);
-      ctx.fillStyle = "#9BAABC";
-      ctx.fillText(formatDuration(s), x + 4, RULER_H / 2);
+      ctx.fillStyle = "rgba(155,170,188,0.55)";
+      ctx.beginPath();
+      ctx.arc(x, RULER_H - 5, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(53,68,90,0.22)";
+      ctx.fillRect(x - 0.5, RULER_H, 1, LANES_BOTTOM - RULER_H);
+      ctx.fillStyle = "#7A899C";
+      ctx.fillText(formatDuration(s), x + 5, RULER_H / 2 - 2);
       for (let k = 1; k < 4; k++) {
         if (s + (step * k) / 4 > totalDuration) break;
-        ctx.fillStyle = "#293547";
-        ctx.fillRect(Math.round(X(s + (step * k) / 4)) + 0.5, RULER_H - 4, 1, 4);
+        ctx.fillStyle = "rgba(122,137,156,0.35)";
+        ctx.beginPath();
+        ctx.arc(Math.round(X(s + (step * k) / 4)) + 0.5, RULER_H - 5, 1, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 
     if (range) {
       const xs = X(range.from);
       const xe = X(range.to);
-      ctx.fillStyle = "rgba(75,157,255,0.10)";
-      ctx.fillRect(xs, RULER_H, xe - xs, CANVAS_H - RULER_H);
-      ctx.fillStyle = "rgba(75,157,255,0.55)";
-      ctx.fillRect(xs, 2, xe - xs, RULER_H - 6);
-      ctx.fillStyle = "#4B9DFF";
-      ctx.fillRect(Math.round(xs), 0, 2, CANVAS_H);
-      ctx.fillRect(Math.round(xe) - 1, 0, 2, CANVAS_H);
+      ctx.fillStyle = "rgba(75,157,255,0.09)";
+      ctx.fillRect(xs, RULER_H, xe - xs, LANES_BOTTOM - RULER_H);
+      ctx.fillStyle = "rgba(75,157,255,0.45)";
+      roundRect(ctx, xs, 3, xe - xs, RULER_H - 8, 6);
+      ctx.fill();
+      ctx.fillStyle = "rgba(112,184,255,0.8)";
+      ctx.fillRect(Math.round(xs), RULER_H, 1.5, LANES_BOTTOM - RULER_H);
+      ctx.fillRect(Math.round(xe) - 1, RULER_H, 1.5, LANES_BOTTOM - RULER_H);
     }
 
     // Clips
@@ -350,24 +394,56 @@ export function ArrangementView(props: Props) {
       const emph = selectedTrackId === null || selectedTrackId === c.trackId;
       const isSel = selectedClip === c.id;
       const f = fades.get(c.id) ?? { fadeIn: 0, fadeOut: 0 };
+      const hov = hoverClip === c.id;
+      const R = Math.min(8, LANE_H / 4);
       ctx.globalAlpha = emph ? 1 : 0.35;
-      ctx.fillStyle = withAlpha(color, isSel ? 0.26 : selectedTrackId === c.trackId ? 0.22 : 0.13);
-      roundRect(ctx, x, y, w, LANE_H, 4);
+      // Selected clips float on a soft colored glow.
+      if (isSel) {
+        ctx.save();
+        ctx.shadowColor = withAlpha(color, 0.7);
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = withAlpha(color, 0.3);
+        roundRect(ctx, x, y, w, LANE_H, R);
+        ctx.fill();
+        ctx.restore();
+      }
+      const body = ctx.createLinearGradient(0, y, 0, y + LANE_H);
+      const k = isSel ? 1.5 : hov || selectedTrackId === c.trackId ? 1.25 : 1;
+      body.addColorStop(0, withAlpha(color, 0.3 * k));
+      body.addColorStop(1, withAlpha(color, 0.1 * k));
+      ctx.fillStyle = body;
+      roundRect(ctx, x, y, w, LANE_H, R);
       ctx.fill();
-      ctx.strokeStyle = isSel ? "#F2F5FA" : withAlpha(color, hoverClip === c.id ? 0.9 : 0.55);
-      ctx.lineWidth = isSel ? 2 : 1;
-      roundRect(ctx, x + 0.5, y + 0.5, w - 1, LANE_H - 1, 4);
+      // Header band with the track name.
+      const HEAD = LANE_H >= 40 ? 15 : 0;
+      if (HEAD && w > 6) {
+        ctx.save();
+        roundRect(ctx, x, y, w, LANE_H, R);
+        ctx.clip();
+        ctx.fillStyle = withAlpha(color, isSel ? 0.55 : 0.32);
+        ctx.fillRect(x, y, w, HEAD);
+        ctx.restore();
+      }
+      ctx.strokeStyle = isSel ? withAlpha(color, 1) : withAlpha(color, hov ? 0.75 : 0.32);
+      ctx.lineWidth = isSel ? 1.5 : 1;
+      roundRect(ctx, x + 0.5, y + 0.5, w - 1, LANE_H - 1, R);
       ctx.stroke();
       ctx.lineWidth = 1;
 
-      // Waveform (the edited track, from the clip's in-point), shaped by the fades.
+      // Waveform (the edited track, from the clip's in-point), shaped by the fades:
+      // mirrored rounded bars, like a music player.
       const peaks = track.peaks;
       const fileDur = track.info.duration;
-      const mid = y + LANE_H / 2 + 6;
-      const amp = (LANE_H - 18) / 2;
-      ctx.fillStyle = withAlpha(color, 0.85);
-      const px0 = Math.max(Math.floor(x), 0);
-      const px1 = Math.min(Math.ceil(x + w), viewW);
+      const mid = y + HEAD + (LANE_H - HEAD) / 2;
+      const amp = (LANE_H - HEAD - 8) / 2;
+      const wave = ctx.createLinearGradient(0, mid - amp, 0, mid + amp);
+      wave.addColorStop(0, withAlpha(color, 0.95));
+      wave.addColorStop(0.5, withAlpha(color, 0.75));
+      wave.addColorStop(1, withAlpha(color, 0.95));
+      ctx.fillStyle = wave;
+      const px0 = Math.max(Math.floor(x + 2), 0);
+      const px1 = Math.min(Math.ceil(x + w - 2), viewW);
+      ctx.beginPath();
       for (let px = px0; px < px1; px += 3) {
         const u = (px - x) / pps;
         let g = 1;
@@ -383,13 +459,15 @@ export function ArrangementView(props: Props) {
           p = 0;
           for (let k = Math.max(0, a); k < Math.min(b, peaks.length); k++) p = Math.max(p, peaks[k]);
         }
-        const h = Math.max(1, p * g * amp * 2);
-        ctx.fillRect(px, mid - h / 2, 2, h);
+        const h = Math.max(2, p * g * amp * 2);
+        ctx.roundRect(px, mid - h / 2, 2, h, 1);
       }
+      ctx.fill();
       // Fade curves and their handles (on the selected or hovered clip).
       if (isSel || hoverClip === c.id) {
-        ctx.strokeStyle = "rgba(242,245,250,0.7)";
-        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = "rgba(242,245,250,0.8)";
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = "round";
         const curve = (from: number, len: number, rising: boolean) => {
           if (len <= 0) return;
           ctx.beginPath();
@@ -405,15 +483,24 @@ export function ArrangementView(props: Props) {
         };
         curve(c.start, f.fadeIn, true);
         curve(clipEnd(c) - f.fadeOut, f.fadeOut, false);
+        // Round grab dots at the fade ends.
+        ctx.fillStyle = "#F2F5FA";
+        for (const fx of [x + Math.max(10, f.fadeIn * pps), x + w - Math.max(10, f.fadeOut * pps)]) {
+          ctx.beginPath();
+          ctx.arc(fx, y + 5, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.lineWidth = 1;
+        ctx.lineCap = "butt";
       }
       if (w > 40) {
         const lx = Math.max(x + 8, 8);
         const maxW = Math.min(x + w - lx - 8, 260);
         if (maxW > 24) {
           ctx.fillStyle = emph ? "#F2F5FA" : "#9BAABC";
+          ctx.font = "600 10.5px 'Inter Variable', 'Segoe UI', sans-serif";
+          ctx.fillText(ellipsize(ctx, track.fileName.replace(/\.[^.]+$/, ""), maxW), lx, y + (HEAD ? HEAD / 2 + 0.5 : 10));
           ctx.font = font;
-          ctx.fillText(ellipsize(ctx, track.fileName.replace(/\.[^.]+$/, ""), maxW), lx, y + 11);
         }
       }
       ctx.globalAlpha = 1;
@@ -430,11 +517,54 @@ export function ArrangementView(props: Props) {
       const xs = X(o.start);
       const xe = X(Math.min(o.end, totalDuration));
       const active = o.index === selectedO || o.index === activeOverlap || playingTransition?.index === o.index;
-      ctx.fillStyle = active ? "rgba(112,184,255,0.16)" : "rgba(242,245,250,0.05)";
-      ctx.fillRect(xs, top, Math.max(1, xe - xs), bottom - top);
-      ctx.fillStyle = active ? "#70B8FF" : "rgba(155,170,188,0.4)";
-      ctx.fillRect(Math.round(xs), top - 3, active ? 2 : 1, bottom - top + 6);
-      ctx.fillRect(Math.round(xe) - (active ? 1 : 0), top - 3, active ? 2 : 1, bottom - top + 6);
+      const ww = Math.max(1, xe - xs);
+      // A soft glow over the blend…
+      const glow = ctx.createLinearGradient(xs, 0, xe, 0);
+      const a0 = active ? 0.2 : 0.06;
+      glow.addColorStop(0, `rgba(112,184,255,0)`);
+      glow.addColorStop(0.5, `rgba(112,184,255,${a0})`);
+      glow.addColorStop(1, `rgba(112,184,255,0)`);
+      ctx.fillStyle = glow;
+      roundRect(ctx, xs, top, ww, bottom - top, 8);
+      ctx.fill();
+      // …and the crossfade itself: one track bows out while the other rises.
+      if (ww > 10) {
+        const pad = 6;
+        const yt = top + pad;
+        const yb = bottom - pad;
+        ctx.lineCap = "round";
+        ctx.lineWidth = active ? 2 : 1.5;
+        for (const rising of [false, true]) {
+          ctx.strokeStyle = active ? "#70B8FF" : "rgba(242,245,250,0.38)";
+          ctx.beginPath();
+          for (let k = 0; k <= 20; k++) {
+            const u = k / 20;
+            const g = rising ? Math.sin((u * Math.PI) / 2) : Math.cos((u * Math.PI) / 2);
+            const px = xs + ww * u;
+            const py = yb - g * (yb - yt);
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+        ctx.lineWidth = 1;
+        ctx.lineCap = "butt";
+        if (active) {
+          const cx = xs + ww / 2;
+          const cy = yb - Math.SQRT1_2 * (yb - yt);
+          ctx.fillStyle = "#0C1018";
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#70B8FF";
+          ctx.beginPath();
+          ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        ctx.fillStyle = active ? "#70B8FF" : "rgba(155,170,188,0.4)";
+        ctx.fillRect(Math.round(xs), top, 1.5, bottom - top);
+      }
     }
 
     // Where a track dragged from the library would land.
@@ -442,16 +572,21 @@ export function ArrangementView(props: Props) {
       const x = X(libDrop.time);
       const w = libDrop.duration * pps;
       const y = laneY(libDrop.lane);
-      ctx.fillStyle = withAlpha(trackColor(libDrop.track.colorIndex), 0.25);
-      roundRect(ctx, x, y, w, LANE_H, 4);
+      const lc = trackColor(libDrop.track.colorIndex);
+      ctx.fillStyle = withAlpha(lc, 0.22);
+      roundRect(ctx, x, y, w, LANE_H, 8);
       ctx.fill();
-      ctx.strokeStyle = "#4B9DFF";
-      ctx.setLineDash([5, 4]);
-      roundRect(ctx, x + 0.5, y + 0.5, w - 1, LANE_H - 1, 4);
+      ctx.strokeStyle = withAlpha(lc, 0.9);
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 5]);
+      roundRect(ctx, x + 0.75, y + 0.75, w - 1.5, LANE_H - 1.5, 8);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = "#4B9DFF";
-      ctx.fillRect(Math.round(x) - 1, RULER_H, 2, LANES_BOTTOM - RULER_H);
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#F2F5FA";
+      ctx.font = "600 10.5px 'Inter Variable', 'Segoe UI', sans-serif";
+      if (w > 60) ctx.fillText(ellipsize(ctx, "+ " + libDrop.track.fileName.replace(/\.[^.]+$/, ""), Math.min(w - 16, 260)), x + 8, y + LANE_H / 2);
+      ctx.font = font;
     }
 
     // Master fades: shaded area + curve + draggable handle on the top edge.
@@ -466,7 +601,7 @@ export function ArrangementView(props: Props) {
         const g = rising ? Math.sin((u * Math.PI) / 2) : Math.cos((u * Math.PI) / 2);
         return [xa + (xb - xa) * u, fadeTop + fadeH - g * fadeH] as const;
       };
-      ctx.fillStyle = "rgba(12,16,24,0.45)";
+      ctx.fillStyle = "rgba(12,16,24,0.4)";
       ctx.beginPath();
       ctx.moveTo(xa, fadeTop);
       for (let k = 0; k <= 24; k++) ctx.lineTo(...pt(k));
@@ -474,7 +609,8 @@ export function ArrangementView(props: Props) {
       ctx.closePath();
       ctx.fill();
       ctx.strokeStyle = "#E3A857";
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
       ctx.beginPath();
       for (let k = 0; k <= 24; k++) {
         const [px, py] = pt(k);
@@ -483,38 +619,58 @@ export function ArrangementView(props: Props) {
       }
       ctx.stroke();
       ctx.lineWidth = 1;
+      ctx.lineCap = "butt";
     };
     if (fadeIn > 0) drawFade(0, fadeIn, true);
     if (fadeOut > 0) drawFade(totalDuration - fadeOut, totalDuration, false);
     const handle = (x: number) => {
       if (x < -FADE_HANDLE || x > viewW + FADE_HANDLE) return;
+      ctx.save();
+      ctx.shadowColor = "rgba(227,168,87,0.6)";
+      ctx.shadowBlur = 8;
       ctx.fillStyle = "#E3A857";
-      ctx.strokeStyle = "#0C1018";
       ctx.beginPath();
-      ctx.rect(Math.round(x) - 5, fadeTop - 5, 10, 10);
+      ctx.arc(x, fadeTop, 5.5, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = "#0C1018";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, fadeTop, 5.5, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.lineWidth = 1;
     };
     handle(X(fadeIn));
     handle(X(totalDuration - fadeOut));
 
     const xEnd = X(totalDuration);
     if (xEnd <= viewW) {
-      ctx.fillStyle = "rgba(12,16,24,0.5)";
+      ctx.fillStyle = "rgba(12,16,24,0.45)";
       ctx.fillRect(Math.round(xEnd), RULER_H, viewW - xEnd, LANES_BOTTOM - RULER_H);
-      ctx.fillStyle = "#F2F5FA";
-      ctx.fillRect(Math.round(xEnd), RULER_H, 1, LANES_BOTTOM - RULER_H);
+      ctx.strokeStyle = "rgba(242,245,250,0.45)";
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(xEnd) + 0.5, RULER_H);
+      ctx.lineTo(Math.round(xEnd) + 0.5, LANES_BOTTOM);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
 
-    const x = Math.round(X(playhead)) + 0.5;
-    if (x >= -4 && x <= viewW + 4) {
+    // Playhead: a glowing line with a round pin in the ruler.
+    const x = X(playhead);
+    if (x >= -8 && x <= viewW + 8) {
+      ctx.save();
+      ctx.shadowColor = "rgba(112,184,255,0.9)";
+      ctx.shadowBlur = 8;
       ctx.fillStyle = "#F2F5FA";
-      ctx.fillRect(x - 0.5, RULER_H - 2, 2, CANVAS_H - RULER_H + 2);
+      ctx.fillRect(x - 0.75, RULER_H / 2, 1.5, LANES_BOTTOM - RULER_H / 2);
       ctx.beginPath();
-      ctx.moveTo(x - 5.5, 2);
-      ctx.lineTo(x + 6.5, 2);
-      ctx.lineTo(x + 0.5, RULER_H - 2);
-      ctx.closePath();
+      ctx.arc(x, RULER_H / 2 - 1, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = "#4B9DFF";
+      ctx.beginPath();
+      ctx.arc(x, RULER_H / 2 - 1, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -811,7 +967,7 @@ export function ArrangementView(props: Props) {
           <MenuItem icon={<Scissors size={13} />} hint="S" onClick={() => (setMenu(null), props.onChange(splitClip(timeline, menu.clip!, menu.time)))}>
             {t("arr.splitHere")}
           </MenuItem>
-          <MenuItem icon={<SquarePen size={13} />} onClick={() => (setMenu(null), props.onEditTrack(clipById.get(menu.clip!)!.trackId))}>
+          <MenuItem icon={<Pencil size={13} />} onClick={() => (setMenu(null), props.onEditTrack(clipById.get(menu.clip!)!.trackId))}>
             {t("arr.editTrack")}
           </MenuItem>
           <MenuItem icon={<Trash2 size={13} />} hint="Del" danger onClick={() => (setMenu(null), props.onSelectClip(null), props.onChange(deleteClip(timeline, menu.clip!)))}>
@@ -885,28 +1041,35 @@ export function ArrangementView(props: Props) {
               </button>
             </Tooltip>
             <div className="transport__time tnum" aria-live="off">
+              <span className={`eq${mix.playing ? " is-on" : ""}`} aria-hidden>
+                <i />
+                <i />
+                <i />
+                <i />
+              </span>
               <span className="transport__now">{formatDuration(playhead)}</span>
               <span className="transport__sep">/</span>
               <span>{formatDuration(totalDuration)}</span>
             </div>
             <div className="arrangement__zoom" role="group" aria-label={t("arr.zoomGroup")}>
               <Tooltip content={t("arr.zoomOut")}>
-                <Button variant="ghost" size="sm" icon={<ZoomOut size={14} />} aria-label={t("arr.zoomOut")} disabled={!zoomed} onClick={() => zoomAtPlayhead(0.5)} />
+                <Button variant="ghost" size="sm" icon={<Minus size={14} />} aria-label={t("arr.zoomOut")} disabled={!zoomed} onClick={() => zoomAtPlayhead(0.5)} />
               </Tooltip>
               <Tooltip content={t("arr.zoomIn")}>
-                <Button variant="ghost" size="sm" icon={<ZoomIn size={14} />} aria-label={t("arr.zoomIn")} disabled={zoom >= maxZoom} onClick={() => zoomAtPlayhead(2)} />
+                <Button variant="ghost" size="sm" icon={<Plus size={14} />} aria-label={t("arr.zoomIn")} disabled={zoom >= maxZoom} onClick={() => zoomAtPlayhead(2)} />
               </Tooltip>
               <Tooltip content={t("arr.zoomFit")}>
-                <Button variant="ghost" size="sm" icon={<Maximize2 size={13} />} aria-label={t("arr.zoomFit")} disabled={!zoomed} onClick={() => setZoom(1)} />
+                <Button variant="ghost" size="sm" icon={<MoveHorizontal size={15} />} aria-label={t("arr.zoomFit")} disabled={!zoomed} onClick={zoomFit} />
               </Tooltip>
               <Tooltip wide content={<HelpList text={t("arr.hint")} title={t("arr.helpTitle")} />}>
                 <button type="button" className="help-btn" aria-label={t("arr.helpTitle")}>
-                  <CircleHelp size={15} />
+                  <Lightbulb size={15} />
                 </button>
               </Tooltip>
             </div>
             {sel && (
               <div className="sel-actions">
+                <span className="dot" style={{ background: trackColor(props.tracksById.get(sel.trackId)?.colorIndex ?? 0) }} />
                 <span className="sel-actions__label">{t("arr.selectedPlay", { n: selIndex + 1, name: nameOf(sel.trackId) })}</span>
                 <Tooltip content={t("arr.splitAtPlayhead")}>
                   <Button
@@ -919,7 +1082,7 @@ export function ArrangementView(props: Props) {
                   />
                 </Tooltip>
                 <Tooltip content={t("arr.editTrack")}>
-                  <Button variant="ghost" size="sm" icon={<SquarePen size={13} />} aria-label={t("arr.editTrack")} onClick={() => props.onEditTrack(sel.trackId)} />
+                  <Button variant="ghost" size="sm" icon={<Pencil size={13} />} aria-label={t("arr.editTrack")} onClick={() => props.onEditTrack(sel.trackId)} />
                 </Tooltip>
                 <Tooltip content={t("arr.deleteClip")}>
                   <Button
@@ -957,7 +1120,7 @@ export function ArrangementView(props: Props) {
             <div className="lane-heads" style={{ height: CANVAS_H }}>
               <div className="lane-head lane-head--ruler" style={{ height: RULER_H }} />
               {Array.from({ length: lanes }, (_, l) => (
-                <div key={l} className="lane-head" style={{ top: laneY(l), height: LANE_H }}>
+                <div key={l} className="lane-head" style={{ top: laneY(l), height: LANE_H, ["--lane-c" as string]: laneColor(l) }}>
                   <span className="lane-head__num">{l + 1}</span>
                   <span className="lane-head__name">{t("arr.lane", { n: l + 1 })}</span>
                   {lanes > 1 && (
@@ -1043,7 +1206,7 @@ export function ArrangementView(props: Props) {
                   </span>
                   <Button variant="ghost" size="sm" icon={<ChevronRight size={15} />} aria-label={t("arr.nextTransition")} disabled={selectedO >= ovs.length - 1} onClick={() => stepOverlap(1)} />
                 </div>
-                <div className="transition-bar__info">
+                <div key={selectedO} className="transition-bar__info">
                   <span className="dot" style={{ background: trackColor(tracksById.get(current.fromTrackId)?.colorIndex ?? 0) }} />
                   <span className="transition-bar__name">{nameOf(current.fromTrackId)}</span>
                   <ChevronRight size={13} className="transition-bar__arrow" />

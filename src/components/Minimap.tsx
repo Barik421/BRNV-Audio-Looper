@@ -63,7 +63,9 @@ export function Minimap({
         const x = X(c.start);
         const x2 = X(Math.min(clipEnd(c), total));
         ctx.fillStyle = withAlpha(trackColor(t.colorIndex), 0.75);
-        ctx.fillRect(x, 3 + c.lane * rowH, Math.max(1, x2 - x - 0.5), Math.max(1.5, rowH - 1.5));
+        ctx.beginPath();
+        ctx.roundRect(x, 3 + c.lane * rowH, Math.max(1, x2 - x - 1), Math.max(1.5, rowH - 1.5), Math.min(3, rowH / 2));
+        ctx.fill();
       }
       if (range) {
         ctx.fillStyle = "rgba(75,157,255,0.18)";
@@ -80,18 +82,25 @@ export function Minimap({
         ctx.fillRect(0, 0, vx, H);
         ctx.fillRect(vx + vw, 0, w - vx - vw, H);
       }
-      ctx.strokeStyle = zoomed ? "#9BAABC" : "rgba(155,170,188,0.45)";
+      ctx.fillStyle = "rgba(112,184,255,0.08)";
+      ctx.beginPath();
+      ctx.roundRect(vx + 0.5, 0.5, vw - 1, H - 1, 6);
+      ctx.fill();
+      ctx.strokeStyle = zoomed ? "rgba(112,184,255,0.85)" : "rgba(155,170,188,0.4)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
       ctx.lineWidth = 1;
-      ctx.strokeRect(vx + 0.5, 0.5, vw - 1, H - 1);
-      ctx.fillStyle = "#C9D3E0";
+      ctx.fillStyle = zoomed ? "#C9E2FF" : "#9BAABC";
       for (const gx of [vx + 1, vx + vw - 4]) {
         ctx.beginPath();
-        ctx.roundRect(gx, H / 2 - 7, 3, 14, 1.5);
+        ctx.roundRect(gx + 1, H / 2 - 6, 2.5, 12, 1.25);
         ctx.fill();
       }
       if (playhead !== null) {
         ctx.fillStyle = "#F2F5FA";
-        ctx.fillRect(Math.round(X(playhead)), 0, 2, H);
+        ctx.beginPath();
+        ctx.roundRect(X(playhead) - 1, 1, 2, H - 2, 1);
+        ctx.fill();
       }
     };
     draw();
