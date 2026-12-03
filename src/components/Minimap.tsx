@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { trackColor, withAlpha } from "../lib/colors";
 import { clipEnd, type Timeline } from "../lib/timeline";
 import type { ReadyTrack } from "../lib/types";
@@ -19,6 +19,7 @@ export function Minimap({
   range,
   label,
   onPan,
+  onView,
   onSeek,
 }: {
   timeline: Timeline;
@@ -32,10 +33,13 @@ export function Minimap({
   label: string;
   /** Center the visible window on this time. */
   onPan: (center: number) => void;
+  /** Show exactly this span (dragging an edge of the window zooms, like FL Studio). */
+  onView: (start: number, end: number) => void;
   onSeek: (t: number) => void;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const drag = useRef<{ grabOffset: number } | null>(null);
+  const drag = useRef<{ kind: "pan"; grabOffset: number } | { kind: "edge"; edge: "start" | "end" } | null>(null);
+  const [cursor, setCursor] = useState("");
   const zoomed = viewEnd - viewStart < total - 0.5;
 
   useEffect(() => {
@@ -68,15 +72,22 @@ export function Minimap({
         ctx.fillRect(X(range.from), 0, 1, H);
         ctx.fillRect(X(range.to) - 1, 0, 1, H);
       }
+      // The visible window, with grips on both edges to resize it.
+      const vx = X(viewStart);
+      const vw = Math.max(6, X(viewEnd) - vx);
       if (zoomed) {
-        const vx = X(viewStart);
-        const vw = Math.max(6, X(viewEnd) - vx);
         ctx.fillStyle = "rgba(12,16,24,0.55)";
         ctx.fillRect(0, 0, vx, H);
         ctx.fillRect(vx + vw, 0, w - vx - vw, H);
-        ctx.strokeStyle = "#9BAABC";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(vx + 0.5, 0.5, vw - 1, H - 1);
+      }
+      ctx.strokeStyle = zoomed ? "#9BAABC" : "rgba(155,170,188,0.45)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vx + 0.5, 0.5, vw - 1, H - 1);
+      ctx.fillStyle = "#C9D3E0";
+      for (const gx of [vx + 1, vx + vw - 4]) {
+        ctx.beginPath();
+        ctx.roundRect(gx, H / 2 - 7, 3, 14, 1.5);
+        ctx.fill();
       }
       if (playhead !== null) {
         ctx.fillStyle = "#F2F5FA";
@@ -93,30 +104,54 @@ export function Minimap({
     const r = ref.current!.getBoundingClientRect();
     return Math.max(0, Math.min(total, ((clientX - r.left) / r.width) * total));
   };
+  const GRIP = 7;
+  const edgeAt = (clientX: number): "start" | "end" | null => {
+    const r = ref.current!.getBoundingClientRect();
+    const x = clientX - r.left;
+    const xs = (viewStart / total) * r.width;
+    const xe = (viewEnd / total) * r.width;
+    if (Math.abs(x - xe) <= GRIP && x >= xs + GRIP / 2) return "end";
+    if (Math.abs(x - xs) <= GRIP) return "start";
+    if (Math.abs(x - xe) <= GRIP) return "end";
+    return null;
+  };
   const onDown = (e: PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     const t = timeAt(e.clientX);
+    const edge = edgeAt(e.clientX);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (edge) {
+      drag.current = { kind: "edge", edge };
+      return;
+    }
     if (zoomed && t >= viewStart && t <= viewEnd) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current = { grabOffset: t - (viewStart + viewEnd) / 2 };
+      drag.current = { kind: "pan", grabOffset: t - (viewStart + viewEnd) / 2 };
       return;
     }
     onSeek(t);
     onPan(t);
-    if (zoomed) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current = { grabOffset: 0 };
-    }
+    drag.current = zoomed ? { kind: "pan", grabOffset: 0 } : null;
   };
   const onMove = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (drag.current) onPan(timeAt(e.clientX) - drag.current.grabOffset);
+    const d = drag.current;
+    const t = timeAt(e.clientX);
+    if (!d) {
+      setCursor(edgeAt(e.clientX) ? "ew-resize" : zoomed && t >= viewStart && t <= viewEnd ? "grab" : "");
+      return;
+    }
+    if (d.kind === "pan") onPan(t - d.grabOffset);
+    else {
+      const minSpan = Math.min(total, 10);
+      if (d.edge === "start") onView(Math.max(0, Math.min(t, viewEnd - minSpan)), viewEnd);
+      else onView(viewStart, Math.min(total, Math.max(t, viewStart + minSpan)));
+    }
   };
 
   return (
     <canvas
       ref={ref}
       className={`minimap${zoomed ? " is-zoomed" : ""}`}
-      style={{ height: H }}
+      style={{ height: H, cursor: cursor || undefined }}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={() => (drag.current = null)}

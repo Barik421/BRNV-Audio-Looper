@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { trackColor, withAlpha } from "../lib/colors";
 import { formatDuration, formatLongDuration, parseDurationInput } from "../lib/format";
 import { editedToFile, trackDuration } from "../lib/arrangement";
-import { addLane, clipEnd, clipsInOrder, deleteClip, deleteLane, effectiveFades, moveClip, overlaps as findOverlaps, rippleMove, setClipFade, snapTime, splitClip, trimClip, type Clip, type Overlap, type Timeline } from "../lib/timeline";
+import { addLane, clipEnd, clipsInOrder, deleteClip, deleteLane, effectiveFades, moveClip, overlaps as findOverlaps, rippleMove, rippleSet, setClipFade, snapTime, splitClip, trimClip, type Clip, type Overlap, type Timeline } from "../lib/timeline";
 import type { ReadyTrack } from "../lib/types";
 import type { MixPlayerState } from "../state/useMixPlayer";
 import type { PlayerState } from "../state/usePlayer";
@@ -23,7 +23,7 @@ const MAX_PPS = 40; // pixels per second at full zoom
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
 const LEFT = 8; // timeline left padding, px
 const EDGE_PX = 6; // grab distance for clip edges
-const SNAP_PX = 8;
+const SNAP_PX = 5;
 const MIN_TOTAL = 60;
 const MAX_TOTAL = 600 * 60;
 
@@ -181,7 +181,8 @@ export function ArrangementView(props: Props) {
 
   const timeAtLocal = (x: number) => Math.max(0, Math.min(totalDuration, (x - LEFT + scrollLeft) / pps));
   const laneAtY = (y: number) => Math.max(0, Math.min(lanes - 1, Math.floor((y - RULER_H - PAD_Y + LANE_GAP / 2) / (LANE_H + LANE_GAP))));
-  const snapTol = SNAP_PX / pps;
+  // Gentle: a few pixels, never more than 2 s, so overlaps can still be set freely.
+  const snapTol = Math.min(SNAP_PX / pps, 2);
 
   /** Where a dragged library track or dropped file would land. */
   const dropTarget = (clientX: number, clientY: number): DropTarget => {
@@ -687,7 +688,15 @@ export function ArrangementView(props: Props) {
         const tr = c && tracksById.get(c.trackId);
         if (!c || !tr) return;
         const st = snapTime(s, d.base, snapTol, d.id, [playhead]);
-        const next = trimClip(d.base, d.id, d.edge, st, trackDuration(tr));
+        let next = trimClip(d.base, d.id, d.edge, st, trackDuration(tr));
+        // Pulling the start edge left past the beginning of the track moves the
+        // clip instead (with everything after it), e.g. to lengthen a crossfade.
+        const full = c.start - c.srcIn;
+        if (d.edge === "start" && s < full) {
+          const moved = trimClip(d.base, d.id, "start", full, trackDuration(tr));
+          const target = snapTime(s, moved, snapTol, rippleSet(moved, d.id), [playhead]);
+          next = (e.altKey ? moveClip : rippleMove)(moved, d.id, target, c.lane);
+        }
         setDragTl(next);
         const nc = next.clips.find((k) => k.id === d.id)!;
         setLabel({ x, text: `${formatDuration(nc.start)}–${formatDuration(clipEnd(nc))}` });
@@ -700,8 +709,10 @@ export function ArrangementView(props: Props) {
         if (!c) return;
         // Snap either edge of the clip to other clips' edges or the playhead.
         const raw = Math.max(0, s - d.grab);
-        const a = snapTime(raw, d.base, snapTol, d.id, [playhead]);
-        const b = snapTime(raw + c.duration, d.base, snapTol, d.id, [playhead]) - c.duration;
+        // While rippling, the clips that move along are not snap targets.
+        const moving = d.single || e.altKey ? d.id : rippleSet(d.base, d.id);
+        const a = snapTime(raw, d.base, snapTol, moving, [playhead]);
+        const b = snapTime(raw + c.duration, d.base, snapTol, moving, [playhead]) - c.duration;
         const start = a !== raw && (b === raw || Math.abs(a - raw) <= Math.abs(b - raw)) ? a : b;
         const lane = laneAtY(y);
         // Everything after the clip moves with it; Alt moves this clip alone.
@@ -882,11 +893,11 @@ export function ArrangementView(props: Props) {
               <Tooltip content={t("arr.zoomOut")}>
                 <Button variant="ghost" size="sm" icon={<ZoomOut size={14} />} aria-label={t("arr.zoomOut")} disabled={!zoomed} onClick={() => zoomAtPlayhead(0.5)} />
               </Tooltip>
-              <Tooltip content={t("arr.zoomFit")}>
-                <Button variant="ghost" size="sm" icon={<Maximize2 size={13} />} aria-label={t("arr.zoomFit")} disabled={!zoomed} onClick={() => setZoom(1)} />
-              </Tooltip>
               <Tooltip content={t("arr.zoomIn")}>
                 <Button variant="ghost" size="sm" icon={<ZoomIn size={14} />} aria-label={t("arr.zoomIn")} disabled={zoom >= maxZoom} onClick={() => zoomAtPlayhead(2)} />
+              </Tooltip>
+              <Tooltip content={t("arr.zoomFit")}>
+                <Button variant="ghost" size="sm" icon={<Maximize2 size={13} />} aria-label={t("arr.zoomFit")} disabled={!zoomed} onClick={() => setZoom(1)} />
               </Tooltip>
               <Tooltip wide content={<HelpList text={t("arr.hint")} title={t("arr.helpTitle")} />}>
                 <button type="button" className="help-btn" aria-label={t("arr.helpTitle")}>
@@ -1007,6 +1018,17 @@ export function ArrangementView(props: Props) {
               range={range}
               label={t("arr.minimap")}
               onPan={(center) => setScroll(LEFT + center * pps - viewW / 2)}
+              onView={(start, end) => {
+                // Resize the minimap window = zoom so that exactly [start, end] fits.
+                const z = Math.min(maxZoom, Math.max(1, totalDuration / Math.max(1, end - start)));
+                const npps = Math.min(MAX_PPS, fitPps * z);
+                const x = start <= 0 ? 0 : LEFT + start * npps;
+                if (Math.abs(z - zoom) < 1e-9) setScroll(x);
+                else {
+                  pendingScroll.current = x;
+                  setZoom(z);
+                }
+              }}
               onSeek={onSeek}
             />
           </div>

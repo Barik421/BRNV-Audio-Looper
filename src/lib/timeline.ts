@@ -112,6 +112,12 @@ export function splitAt(tl: Timeline, t: number, lane?: number): Timeline {
  * amount, so closing a gap pulls the rest of the mix along. The lane changes
  * for the dragged clip only.
  */
+/** Clips that move along when `id` is dragged with ripple: it and everything starting at or after it. */
+export function rippleSet(tl: Timeline, id: string): Set<string> {
+  const c = tl.clips.find((x) => x.id === id);
+  return new Set(c ? tl.clips.filter((x) => x.id === id || x.start >= c.start - SNAP_EPS).map((x) => x.id) : []);
+}
+
 export function rippleMove(tl: Timeline, id: string, start: number, lane: number): Timeline {
   const c = tl.clips.find((x) => x.id === id);
   if (!c) return tl;
@@ -229,11 +235,12 @@ export function fitToTracks(tl: Timeline, tracksById: Map<string, ReadyTrack>): 
 }
 
 /** Snaps a time to nearby clip edges / the playhead (within `tolerance` seconds). */
-export function snapTime(t: number, tl: Timeline, tolerance: number, exclude?: string, extra: number[] = []): number {
+export function snapTime(t: number, tl: Timeline, tolerance: number, exclude?: string | Set<string>, extra: number[] = []): number {
+  const skip = (id: string) => (typeof exclude === "string" ? id === exclude : !!exclude?.has(id));
   let best = t;
   let bestD = tolerance;
   const points = [0, ...extra];
-  for (const c of tl.clips) if (c.id !== exclude) points.push(c.start, clipEnd(c));
+  for (const c of tl.clips) if (!skip(c.id)) points.push(c.start, clipEnd(c));
   for (const p of points) {
     const d = Math.abs(p - t);
     if (d < bestD) {
