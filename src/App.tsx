@@ -657,7 +657,12 @@ export default function App() {
             onCancel={exporter.cancel}
             onDismiss={exporter.reset}
             onOpenFolder={(p) => revealItemInDir(p).catch((e) => notify.error(t("toast.folderOpenFailed"), errorMessage(e)))}
-            onPlayResult={(p) => playTrack(`export:${p}`, p)}
+            onPlayResult={(p) => {
+              // Open the finished file in the user's own player (Windows default app).
+              if (mix.state.playing) mix.pause();
+              player.stop();
+              openPath(p).catch((e) => notify.error(t("toast.openFileFailed"), errorMessage(e)));
+            }}
           />
         </div>
       </main>

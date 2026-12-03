@@ -10,7 +10,10 @@
     "core:window:allow-set-title",
     "dialog:allow-open",
     "opener:allow-reveal-item-in-dir",
-    "opener:allow-open-path",
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [{ "path": "**/*.mp3" }, { "path": "**/*.wav" }, { "path": "$RESOURCE/**" }]
+    },
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen"
   ]

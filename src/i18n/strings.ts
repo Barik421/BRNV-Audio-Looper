@@ -159,7 +159,8 @@ export const en = {
   // Export bar
   "bar.success": "Export successful",
   "bar.renderedIn": "rendered in {time}",
-  "bar.play": "Play",
+  "bar.play": "Open in player",
+  "toast.openFileFailed": "Couldn’t open the file",
   "bar.openFolder": "Open Folder",
   "bar.dismiss": "Dismiss",
   "bar.cancelled": "Export cancelled",
@@ -453,7 +454,8 @@ export const uk: Record<StringKey, string> & Record<string, string> = {
 
   "bar.success": "Експорт успішний",
   "bar.renderedIn": "зроблено за {time}",
-  "bar.play": "Слухати",
+  "bar.play": "Відкрити в плеєрі",
+  "toast.openFileFailed": "Не вдалося відкрити файл",
   "bar.openFolder": "Відкрити папку",
   "bar.dismiss": "Закрити",
   "bar.cancelled": "Експорт скасовано",
