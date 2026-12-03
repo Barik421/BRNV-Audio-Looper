@@ -2,7 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { Pause, Play, RotateCcw, Scissors, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useI18n } from "../i18n";
-import { LOUDNESS_TARGET, trackDuration } from "../lib/arrangement";
+import { dbToGain, LOUDNESS_TARGET, trackDuration, trackGainDb } from "../lib/arrangement";
 import { trackColor, withAlpha } from "../lib/colors";
 import { cutOut, isKept, nextKept, normalize, trimTo, type Ranges } from "../lib/edit";
 import { formatDuration } from "../lib/format";
@@ -31,6 +31,7 @@ export function TrackEditor({ track, matchLoudness, onKeep, onGain, onClose, onB
   const dialogRef = useRef<HTMLDialogElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtx = useRef<{ ctx: AudioContext; gain: GainNode } | null>(null);
   const [sel, setSel] = useState<[number, number] | null>(null);
   const [playing, setPlaying] = useState(false);
   const [pos, setPos] = useState(0);
@@ -43,14 +44,36 @@ export function TrackEditor({ track, matchLoudness, onKeep, onGain, onClose, onB
 
   useEffect(() => {
     dialogRef.current?.showModal();
-    const a = new Audio(convertFileSrc(track.path));
+    const a = new Audio();
+    // Through Web Audio so the volume slider is heard live (and can boost above 0 dB).
+    a.crossOrigin = "anonymous";
+    a.src = convertFileSrc(track.path);
     a.preload = "auto";
     audioRef.current = a;
+    let graph: { ctx: AudioContext; gain: GainNode } | null = null;
+    try {
+      const ctx = new AudioContext();
+      const gain = ctx.createGain();
+      ctx.createMediaElementSource(a).connect(gain).connect(ctx.destination);
+      graph = { ctx, gain };
+    } catch {
+      graph = null; // plain element playback still works, just without the gain
+    }
+    audioCtx.current = graph;
     return () => {
       a.pause();
       a.src = "";
+      void graph?.ctx.close();
+      audioCtx.current = null;
     };
   }, [track.path]);
+
+  // Volume (and loudness matching) applies while listening.
+  const gainDb = trackGainDb(track, matchLoudness);
+  useEffect(() => {
+    const g = audioCtx.current;
+    if (g) g.gain.gain.setTargetAtTime(dbToGain(gainDb), g.ctx.currentTime, 0.03);
+  }, [gainDb, track.path]);
 
   // Playback that skips removed parts, so you hear the edited track.
   useEffect(() => {
@@ -88,11 +111,27 @@ export function TrackEditor({ track, matchLoudness, onKeep, onGain, onClose, onB
       return;
     }
     onBeforePlay();
+    await audioCtx.current?.ctx.resume().catch(() => {});
     const start = sel ? Math.min(sel[0], sel[1]) : (nextKept(keep, pos >= dur - 0.2 ? 0 : pos) ?? 0);
     a.currentTime = start;
     await a.play().catch(() => {});
     setPlaying(true);
   };
+
+  // Space plays / pauses this track while the editor is open (not the whole mix).
+  const toggleRef = useRef(togglePlay);
+  toggleRef.current = togglePlay;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.ctrlKey || e.altKey || e.metaKey) return;
+      const t = e.target;
+      if ((t instanceof HTMLInputElement && t.type !== "range") || t instanceof HTMLTextAreaElement) return;
+      e.preventDefault();
+      if (!e.repeat) void toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // ---------- drawing ----------
   useEffect(() => {

@@ -240,7 +240,12 @@ export default function App() {
       return;
     }
     if (live.current.transition) stopPlayer();
-    if (live.current.mixPlaying) live.current.play(live.current.position.current);
+    // Short debounce: dragging a slider changes the mix many times a second,
+    // restart once it settles instead of rendering every step.
+    const id = window.setTimeout(() => {
+      if (live.current.mixPlaying) live.current.play(live.current.position.current);
+    }, 150);
+    return () => window.clearTimeout(id);
   }, [sequenceKey, stopPlayer]);
 
   const previewOverlap = useCallback(
@@ -401,7 +406,7 @@ export default function App() {
   // ---------- keyboard shortcuts ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || settingsOpen) return;
+      if (e.defaultPrevented || settingsOpen || editingId) return; // the track editor has its own keys
       const typing = isTyping(e.target);
       // Physical key codes, so shortcuts work in any keyboard layout
       // (with a Ukrainian layout Ctrl+V arrives as key "м").
@@ -415,6 +420,14 @@ export default function App() {
       } else if (e.ctrlKey && k === "KeyZ" && !typing) {
         e.preventDefault();
         if (undoEdit()) notify.info(t("toast.undone"));
+      } else if (e.ctrlKey && k === "KeyA" && !typing) {
+        // Select the whole mix on all lanes (instead of the page's text).
+        e.preventDefault();
+        if (ready.length > 0) {
+          setSelectedClip(null);
+          // The whole mix: export stays "Whole mix", no need to switch to the range.
+          setRange({ from: 0, to: targetSeconds });
+        }
       } else if (e.ctrlKey && k === "KeyE" && !typing) {
         e.preventDefault();
         void startExport();

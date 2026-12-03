@@ -32,7 +32,9 @@ export function useMixPlayer(opts: { total: number; sampleRate: number; build: R
   // Timeline second that corresponds to ctx time `anchorCtx`.
   const anchor = useRef({ ctx: 0, timeline: 0 });
   const scheduledTo = useRef(0); // timeline second up to which audio is scheduled
-  const fetching = useRef(false);
+  // Session whose chunk is being rendered (0 = none). Per session, so a restart
+  // while an old chunk is still rendering does not wait on it forever.
+  const fetching = useRef(0);
   const lastLen = useRef(0);
   const positionRef = useRef(0);
   const optsRef = useRef(opts);
@@ -67,11 +69,11 @@ export function useMixPlayer(opts: { total: number; sampleRate: number; build: R
 
   /** Render and schedule the next chunk. */
   const pump = useCallback(async (id: number) => {
-    if (fetching.current || id !== session.current) return;
+    if (fetching.current === id || id !== session.current) return;
     const { total, build } = optsRef.current;
     const from = scheduledTo.current;
     if (from >= total - 1e-3) return;
-    fetching.current = true;
+    fetching.current = id;
     // Grow chunks 4 → 8 → 16 → 20 s: quick start, and each chunk renders well
     // before the previous one finishes playing.
     const len = from === anchor.current.timeline ? FIRST_CHUNK : Math.min(CHUNK, lastLen.current * 2);
@@ -117,7 +119,7 @@ export function useMixPlayer(opts: { total: number; sampleRate: number; build: R
         optsRef.current.onError(optsRef.current.errorTitle, errorMessage(e));
       }
     } finally {
-      fetching.current = false;
+      if (fetching.current === id) fetching.current = 0;
     }
   }, [ctx]);
 

@@ -1,7 +1,7 @@
 import { FolderOpen, PanelRightClose } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getEntitlements } from "../lib/entitlements";
-import { estimateSize, formatBytes, formatDuration } from "../lib/format";
+import { estimateSize, formatBytes, formatDuration, parseDurationInput } from "../lib/format";
 import { DURATION_PRESETS, type Settings } from "../state/useSettings";
 import { Button, Field, InfoTip, Segmented, Slider, Switch, Tooltip } from "./ui";
 import { useI18n } from "../i18n";
@@ -30,15 +30,21 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
   const ent = getEntitlements();
   const { t } = useI18n();
   const ids = { custom: useId(), name: useId(), bitrate: useId() };
-  const [customText, setCustomText] = useState(String(settings.durationMinutes));
-  // Follow changes made elsewhere (presets, the TOTAL field) unless the user is typing here.
+  // Whole minutes show as "30", anything else as "30:20".
+  const showMinutes = (m: number) => (Math.abs(m - Math.round(m)) < 1e-6 ? String(Math.round(m)) : formatDuration(Math.round(m * 60)));
+  const [customText, setCustomText] = useState(showMinutes(settings.durationMinutes));
+  // Set while the user types here, so their text is not overwritten mid-edit.
+  const typingCustom = useRef(false);
+  // Follow changes made elsewhere (presets, the TOTAL field).
   useEffect(() => {
-    if (document.activeElement?.id !== ids.custom) setCustomText(String(Math.round(settings.durationMinutes * 100) / 100));
-  }, [settings.durationMinutes, settings.customDuration, ids.custom]);
+    if (!typingCustom.current) setCustomText(showMinutes(settings.durationMinutes));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.durationMinutes, settings.customDuration]);
 
-  const customNum = Number(customText);
+  const customSecs = parseDurationInput(customText);
+  const customNum = customSecs === null ? NaN : customSecs / 60;
   const customInvalid =
-    settings.customDuration && (!Number.isFinite(customNum) || customNum < MIN_CUSTOM_MINUTES || customNum > ent.maxMixMinutes || customText.trim() === "");
+    settings.customDuration && (!Number.isFinite(customNum) || customNum < MIN_CUSTOM_MINUTES || customNum > ent.maxMixMinutes);
   useEffect(() => onDurationValidity(!customInvalid), [customInvalid, onDurationValidity]);
   const xf = Math.min(settings.crossfade, maxCrossfade);
   const clamped = settings.crossfade > maxCrossfade;
@@ -106,16 +112,22 @@ export function ExportSettings({ settings, update, maxCrossfade, shortestTrack, 
               <input
                 id={ids.custom}
                 className={`input input--num tnum${customInvalid ? " is-invalid" : ""}`}
-                inputMode="numeric"
+                inputMode="text"
                 value={customText}
                 aria-label={t("exp.customAria")}
                 aria-invalid={customInvalid}
                 autoFocus
                 onChange={(e) => {
-                  const v = e.target.value.replace(/[^\d]/g, "").slice(0, 4);
+                  const v = e.target.value.replace(/[^\d:.,]/g, "").slice(0, 8);
+                  typingCustom.current = true;
                   setCustomText(v);
-                  const n = Number(v);
-                  if (v && n >= MIN_CUSTOM_MINUTES && n <= ent.maxMixMinutes) update("durationMinutes", n);
+                  const secs = parseDurationInput(v);
+                  const n = secs === null ? NaN : Math.round((secs / 60) * 1000) / 1000;
+                  if (n >= MIN_CUSTOM_MINUTES && n <= ent.maxMixMinutes) update("durationMinutes", n);
+                }}
+                onBlur={() => {
+                  typingCustom.current = false;
+                  if (!customInvalid) setCustomText(showMinutes(settings.durationMinutes));
                 }}
               />
               <span className="custom-duration__unit">{t("exp.minutes")}</span>

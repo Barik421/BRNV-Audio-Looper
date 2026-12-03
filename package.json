@@ -1,7 +1,7 @@
 {
   "name": "brnv-audio-looper",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "BRNV Audio Looper — build long, seamless audio mixes with crossfades, offline.",
   "scripts": {
