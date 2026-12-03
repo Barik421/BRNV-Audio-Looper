@@ -268,3 +268,15 @@
 }
 .sel-actions__label { min-width: 0; max-width: 220px; margin-right: 4px; overflow: hidden; color: var(--text-1); font-size: var(--fs-small); text-overflow: ellipsis; white-space: nowrap; }
 .transport { flex-wrap: wrap; row-gap: 6px; }
+
+.help-btn {
+  display: grid; place-items: center; width: 28px; height: 28px; margin-left: 2px; padding: 0;
+  border: 0; border-radius: var(--radius); background: transparent; color: var(--text-2); cursor: help;
+}
+.help-btn:hover, .help-btn:focus-visible { background: var(--bg-2); color: var(--accent-hover); }
+.help-list strong { display: block; margin-bottom: 6px; font-size: var(--fs-body); }
+.help-list ul { margin: 0; padding-left: 16px; }
+.help-list li { margin: 3px 0; line-height: 1.4; }
+.help-list li::first-letter { text-transform: uppercase; }
+.sel-actions__len { display: inline-flex; align-items: center; gap: 6px; margin-right: 4px; color: var(--text-2); font-size: var(--fs-small); }
+.sel-actions__len .input--num { width: 70px; height: 26px; }

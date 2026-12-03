@@ -70,7 +70,7 @@ fn run_export(app: &AppHandle, req: &ExportRequest, cancel: &AtomicBool) -> Resu
     if !folder.is_dir() {
         return Err("The destination folder no longer exists. Choose another folder.".into());
     }
-    for seg in req.mix.layers.iter().flat_map(|l| &l.segments) {
+    for seg in req.mix.layers.iter().flat_map(|l| &l.segments).filter(|s| s.silence.is_none()) {
         if !Path::new(&seg.path).is_file() {
             return Err(format!("“{}” was moved or deleted. Remove it from the library or re-import it.", mixer::file_name(&seg.path)));
         }

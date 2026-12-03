@@ -4,6 +4,7 @@ import { trackColor } from "../lib/colors";
 import { formatDuration } from "../lib/format";
 import type { ArrangementItem, ReadyTrack } from "../lib/types";
 import { useI18n } from "../i18n";
+import { SILENCE_ID } from "../lib/arrangement";
 import { Button, Tooltip } from "./ui";
 
 const ROW_H = 32;
@@ -144,7 +145,7 @@ export function SequenceList({ items, tracksById, totalDuration, selectedTrackId
                   type="button"
                   className="sequence__handle"
                   data-seq-handle={i}
-                  aria-label={t("seq.moveAria", { n: i + 1, name: tr?.fileName ?? "" })}
+                  aria-label={t("seq.moveAria", { n: i + 1, name: it.trackId === SILENCE_ID ? t("arr.silence") : (tr?.fileName ?? "") })}
                   onPointerDown={(e) => onDown(e, i)}
                   onPointerMove={onMove}
                   onPointerUp={onUp}
@@ -156,8 +157,8 @@ export function SequenceList({ items, tracksById, totalDuration, selectedTrackId
                 </button>
                 <span className="sequence__idx tnum">{i + 1}</span>
                 <span className="sequence__track">
-                  <span className="dot" style={{ background: trackColor(tr?.colorIndex ?? 0) }} />
-                  <span className="sequence__name">{tr?.fileName}</span>
+                  <span className="dot" style={{ background: it.trackId === SILENCE_ID ? "#7A899C" : trackColor(tr?.colorIndex ?? 0) }} />
+                  <span className="sequence__name">{it.trackId === SILENCE_ID ? t("arr.silence") : tr?.fileName}</span>
                 </span>
                 <span className="sequence__num tnum">{formatDuration(it.start)}</span>
                 <span className="sequence__num tnum">{formatDuration(Math.min(it.end, totalDuration))}</span>

@@ -210,3 +210,5 @@
 }
 .field__hint { color: var(--text-3); font-size: var(--fs-tiny); line-height: 1.4; }
 .field__hint.is-error { color: var(--error); }
+
+.tip--wide { max-width: 380px; }

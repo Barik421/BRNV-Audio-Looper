@@ -1,9 +1,9 @@
-import { ChevronLeft, ChevronRight, Expand, Headphones, Layers, Maximize2, Minimize, Pause, Play, Scissors, SquarePen, Square, Trash2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, CircleHelp, Expand, Headphones, Layers, Maximize2, Minimize, Pause, Play, Scissors, SquarePen, Square, Trash2, VolumeX, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent } from "react";
 import { useI18n } from "../i18n";
 import { trackColor, withAlpha } from "../lib/colors";
 import { formatDuration, formatLongDuration, parseDurationInput } from "../lib/format";
-import { maxTransitionXf, type BedLayer } from "../lib/arrangement";
+import { maxTransitionXf, SILENCE_ID, type BedLayer } from "../lib/arrangement";
 import type { Arrangement, ReadyTrack } from "../lib/types";
 import type { MixPlayerState } from "../state/useMixPlayer";
 import type { PlayerState } from "../state/usePlayer";
@@ -71,6 +71,8 @@ interface Props {
   libDrag: { clientX: number; clientY: number } | null;
   /** Lets the app turn a drop point into a timeline time (null = not over the lanes). */
   dropTimeRef: MutableRefObject<((clientX: number, clientY: number) => number | null) | null>;
+  onAddSilence: () => void;
+  onSilenceLength: (index: number, seconds: number) => void;
 }
 
 type Drag =
@@ -102,6 +104,7 @@ export function ArrangementView(props: Props) {
   const [xfLabel, setXfLabel] = useState<{ x: number; xf: number; fade?: "in" | "out" } | null>(null);
   const [dragT, setDragT] = useState<number | null>(null);
   const { selectedItem } = props;
+  const nameOf = (trackId: string) => (trackId === SILENCE_ID ? t("arr.silence") : (tracksById.get(trackId)?.fileName ?? ""));
 
   const { items, transitions, totalDuration, crossfade } = arrangement;
   const fitPps = viewW > 0 && totalDuration > 0 ? (viewW - LEFT * 2) / totalDuration : 1;
@@ -297,6 +300,38 @@ export function ArrangementView(props: Props) {
     const laneY = (i: number) => RULER_H + PAD_Y + (i % 2) * (LANE_H + LANE_GAP);
     for (let i = lo; i < items.length && items[i].start <= t1 && items[i].start < totalDuration; i++) {
       const it = items[i];
+      if (it.silence) {
+        const end = Math.min(it.end, totalDuration);
+        const x = X(it.start);
+        const w = (end - it.start) * pps;
+        const y = laneY(i);
+        ctx.save();
+        roundRect(ctx, x, y, w, LANE_H, 4);
+        ctx.clip();
+        ctx.fillStyle = "rgba(155,170,188,0.06)";
+        ctx.fillRect(x, y, w, LANE_H);
+        ctx.strokeStyle = "rgba(155,170,188,0.18)";
+        for (let hx = Math.floor((x - LANE_H) / 10) * 10; hx < x + w; hx += 10) {
+          ctx.beginPath();
+          ctx.moveTo(hx, y + LANE_H);
+          ctx.lineTo(hx + LANE_H, y);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.strokeStyle = selectedItem === i ? "#F2F5FA" : "rgba(155,170,188,0.5)";
+        ctx.lineWidth = selectedItem === i ? 2 : 1;
+        ctx.setLineDash([4, 3]);
+        roundRect(ctx, x + 0.5, y + 0.5, w - 1, LANE_H - 1, 4);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        if (w > 40) {
+          ctx.fillStyle = "#9BAABC";
+          ctx.font = font;
+          ctx.fillText(ellipsize(ctx, `${i + 1}  ${t("arr.silence")} ${Math.round(it.duration * 10) / 10} s`, Math.min(w - 16, 200)), Math.max(x + 8, 8), y + 11);
+        }
+        continue;
+      }
       const track = tracksById.get(it.trackId);
       if (!track) continue;
       const color = trackColor(track.colorIndex);
@@ -651,8 +686,8 @@ export function ArrangementView(props: Props) {
       setHoverTitle(
         t("arr.hoverTransition", {
           n: ti + 1,
-          from: tracksById.get(tr.fromTrackId)?.fileName ?? "",
-          to: tracksById.get(tr.toTrackId)?.fileName ?? "",
+          from: nameOf(tr.fromTrackId),
+          to: nameOf(tr.toTrackId),
           time: formatDuration(tr.start),
         }),
       );
@@ -664,7 +699,7 @@ export function ArrangementView(props: Props) {
       it
         ? t("arr.hoverItem", {
             n: it.index + 1,
-            name: tracksById.get(it.trackId)?.fileName ?? "",
+            name: nameOf(it.trackId),
             start: formatDuration(it.start),
             end: formatDuration(Math.min(it.end, totalDuration)),
           })
@@ -699,7 +734,7 @@ export function ArrangementView(props: Props) {
     if (ti !== null) onPreviewTransition(transitions[ti].index);
     else {
       const ii = itemAt(timeAt(e.clientX), y);
-      if (ii !== null) props.onEditTrack(items[ii].trackId);
+      if (ii !== null && !items[ii].silence) props.onEditTrack(items[ii].trackId);
     }
   };
 
@@ -774,6 +809,11 @@ export function ArrangementView(props: Props) {
               <span className="transport__sep">/</span>
               <span>{formatDuration(totalDuration)}</span>
             </div>
+            <Tooltip content={t("arr.addSilenceTip")}>
+              <Button variant="ghost" size="sm" icon={<VolumeX size={14} />} onClick={props.onAddSilence} disabled={items.length === 0}>
+                {t("arr.addSilence")}
+              </Button>
+            </Tooltip>
             <div className="arrangement__zoom" role="group" aria-label={t("arr.zoomGroup")}>
               <Tooltip content={t("arr.zoomOut")}>
                 <Button variant="ghost" size="sm" icon={<ZoomOut size={14} />} aria-label={t("arr.zoomOut")} disabled={!zoomed} onClick={() => zoomAtPlayhead(0.5)} />
@@ -784,13 +824,39 @@ export function ArrangementView(props: Props) {
               <Tooltip content={t("arr.zoomIn")}>
                 <Button variant="ghost" size="sm" icon={<ZoomIn size={14} />} aria-label={t("arr.zoomIn")} disabled={zoom >= maxZoom} onClick={() => zoomAtPlayhead(2)} />
               </Tooltip>
+              <Tooltip wide content={<HelpList text={t("arr.hint")} title={t("arr.helpTitle")} />}>
+                <button type="button" className="help-btn" aria-label={t("arr.helpTitle")}>
+                  <CircleHelp size={15} />
+                </button>
+              </Tooltip>
             </div>
             {selectedItem !== null && items[selectedItem] && (
               <div className="sel-actions">
-                <span className="sel-actions__label">{t("arr.selectedPlay", { n: selectedItem + 1, name: tracksById.get(items[selectedItem].trackId)?.fileName ?? "" })}</span>
-                <Button variant="ghost" size="sm" icon={<SquarePen size={13} />} onClick={() => props.onEditTrack(items[selectedItem].trackId)}>
-                  {t("arr.editTrack")}
-                </Button>
+                <span className="sel-actions__label">{t("arr.selectedPlay", { n: selectedItem + 1, name: nameOf(items[selectedItem].trackId) })}</span>
+                {items[selectedItem].silence ? (
+                  <label className="sel-actions__len">
+                    {t("arr.silenceLength")}
+                    <input
+                      key={selectedItem}
+                      className="input input--num tnum"
+                      type="number"
+                      min={0.5}
+                      max={3600}
+                      step={0.5}
+                      defaultValue={items[selectedItem].duration}
+                      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                      onBlur={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 0.5) props.onSilenceLength(selectedItem, v);
+                      }}
+                    />
+                    {t("unit.s")}
+                  </label>
+                ) : (
+                  <Button variant="ghost" size="sm" icon={<SquarePen size={13} />} onClick={() => props.onEditTrack(items[selectedItem].trackId)}>
+                    {t("arr.editTrack")}
+                  </Button>
+                )}
                 <Button variant="ghost" size="sm" icon={<Trash2 size={13} />} onClick={() => props.onRemoveItem(selectedItem)}>
                   {t("arr.removePlay")}
                 </Button>
@@ -879,7 +945,6 @@ export function ArrangementView(props: Props) {
               onPan={(center) => setScroll(LEFT + center * pps - viewW / 2)}
               onSeek={onSeek}
             />
-            <p className="arrangement__hint">{t("arr.hint")}</p>
           </div>
 
           <div className="bed-bar">
@@ -920,10 +985,10 @@ export function ArrangementView(props: Props) {
                 </div>
                 <div className="transition-bar__info">
                   <span className="dot" style={{ background: trackColor(tracksById.get(current.fromTrackId)?.colorIndex ?? 0) }} />
-                  <span className="transition-bar__name">{tracksById.get(current.fromTrackId)?.fileName}</span>
+                  <span className="transition-bar__name">{nameOf(current.fromTrackId)}</span>
                   <ChevronRight size={13} className="transition-bar__arrow" />
                   <span className="dot" style={{ background: trackColor(tracksById.get(current.toTrackId)?.colorIndex ?? 0) }} />
-                  <span className="transition-bar__name">{tracksById.get(current.toTrackId)?.fileName}</span>
+                  <span className="transition-bar__name">{nameOf(current.toTrackId)}</span>
                   <span className="transition-bar__time tnum">{t("arr.at", { time: formatDuration(current.start) })}</span>
                   <InfoTip label={t("arr.equalPower")}>
                     <strong>{t("arr.equalPower")}</strong> {t("arr.equalPowerText")}
@@ -1074,4 +1139,18 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
     else hi = mid - 1;
   }
   return lo > 0 ? text.slice(0, lo) + "…" : "";
+}
+
+/** The timeline help, shown on hover of the "?" button. */
+function HelpList({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="help-list">
+      <strong>{title}</strong>
+      <ul>
+        {text.split(" · ").map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
 }

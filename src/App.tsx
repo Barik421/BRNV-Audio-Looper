@@ -16,7 +16,7 @@ import { Toasts } from "./components/Toasts";
 import { TrackLibrary } from "./components/TrackLibrary";
 import { Button } from "./components/ui";
 import { api, errorMessage, SUPPORTED_EXTENSIONS } from "./lib/api";
-import { bedArrangement, buildArrangement, cutTimeline, insertAt, maxCrossfadeFor, moveEntry, newSeed, rangeSpec, removeAt, setTransitionXf, transitionPreviewSpec, type BedLayer, type MixOptions } from "./lib/arrangement";
+import { bedArrangement, buildArrangement, cutTimeline, insertAt, insertSilence, maxCrossfadeFor, moveEntry, newSeed, rangeSpec, removeAt, setSilenceLength, setTransitionXf, SILENCE_ID, transitionPreviewSpec, type BedLayer, type MixOptions } from "./lib/arrangement";
 import { cutOut } from "./lib/edit";
 import { TrackEditor } from "./components/TrackEditor";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -59,7 +59,7 @@ export default function App() {
   );
   const { t } = i18n;
   const MODE_LABEL: Record<PlaybackMode, string> = { sequential: t("mode.sequential"), random: t("mode.random"), smart: t("mode.smart") };
-  const { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, toggleLink } = useTracks(notify, i18n);
+  const { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, link, unlink } = useTracks(notify, i18n);
   const playerText = useMemo(() => ({ playbackFailed: t("toast.playbackFailed"), previewFailed: t("toast.previewFailed") }), [t]);
   const player = usePlayer(notify.error, playerText);
   const exporter = useExport();
@@ -68,7 +68,22 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [engine, setEngine] = useState<EngineStatus | null>(null);
   const [seed, setSeed] = useState(newSeed);
-  const [customOrder, setCustomOrder] = useState<OrderEntry[] | null>(null);
+  const [customOrder, setCustomOrderRaw] = useState<OrderEntry[] | null>(null);
+  // Timeline edits can be undone with Ctrl+Z.
+  const orderHistory = useRef<(OrderEntry[] | null)[]>([]);
+  const setCustomOrder = useCallback((next: OrderEntry[] | null) => {
+    setCustomOrderRaw((prev) => {
+      if (prev !== next) orderHistory.current = [...orderHistory.current.slice(-49), prev];
+      return next;
+    });
+  }, []);
+  const undoOrder = useCallback(() => {
+    const prev = orderHistory.current.pop();
+    if (prev === undefined) return false;
+    setCustomOrderRaw(prev);
+    return true;
+  }, []);
+  const [linkingFrom, setLinkingFrom] = useState<string | null>(null);
   const [selectedItem, setSelectedItem] = useState<number | null>(null);
   const [libDrag, setLibDrag] = useState<{ trackId: string; name: string; clientX: number; clientY: number } | null>(null);
   const dropTimeRef = useRef<((x: number, y: number) => number | null) | null>(null);
@@ -380,6 +395,15 @@ export default function App() {
     return () => document.removeEventListener("pointerdown", onDown);
   }, []);
 
+  /** Removes one play from the mix (ripple) and says so — the mix refills to its length. */
+  const removePlay = (i: number) => {
+    const it = arrangement.items[i];
+    if (!it) return;
+    setCustomOrder(removeAt(arrangement, i));
+    setSelectedItem(null);
+    notify.info(t("toast.removedPlay", { name: it.trackId === SILENCE_ID ? t("arr.silence") : (byId.get(it.trackId)?.fileName ?? "") }), t("toast.undoHint"));
+  };
+
   // ---------- library → timeline drag ----------
   const onLibDrag = useCallback((d: { trackId: string; name: string; clientX: number; clientY: number } | null) => setLibDrag(d), []);
   const onLibDrop = useCallback(
@@ -406,6 +430,9 @@ export default function App() {
       } else if (e.ctrlKey && k === "KeyV" && !typing) {
         e.preventDefault();
         void paste();
+      } else if (e.ctrlKey && k === "KeyZ" && !typing) {
+        e.preventDefault();
+        if (undoOrder()) notify.info(t("toast.undone"));
       } else if (e.ctrlKey && k === "KeyE" && !typing) {
         e.preventDefault();
         void startExport();
@@ -434,8 +461,7 @@ export default function App() {
         mix.seek(0);
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedItem !== null && !exporting) {
         e.preventDefault();
-        setCustomOrder(removeAt(arrangement, selectedItem));
-        setSelectedItem(null);
+        removePlay(selectedItem);
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedTrack && !exporting) {
         e.preventDefault();
         removeTrack(selectedTrack);
@@ -443,6 +469,7 @@ export default function App() {
         setMaximized(false);
       } else if (e.key === "Escape") {
         if (player.state.target) player.stop();
+        else if (linkingFrom) setLinkingFrom(null);
         else if (range) changeRange(null);
         else if (selectedItem !== null) setSelectedItem(null);
         else if (selectedTrack) setSelectedTrack(null);
@@ -496,9 +523,15 @@ export default function App() {
               onEdit={setEditingId}
               onLibDrag={onLibDrag}
               onLibDrop={onLibDrop}
-              onToggleLink={(id) => {
+              linkingFrom={linkingFrom}
+              onLinkStart={setLinkingFrom}
+              onLink={(a, b) => {
                 setCustomOrder(null);
-                toggleLink(id);
+                link(a, b);
+              }}
+              onUnlink={(id) => {
+                setCustomOrder(null);
+                unlink(id);
               }}
               onCollapse={() => layout.patch({ libraryCollapsed: true })}
             />
@@ -550,8 +583,14 @@ export default function App() {
             selectedItem={selectedItem}
             onSelectItem={(i) => {
               setSelectedItem(i);
-              if (i !== null) setSelectedTrack(arrangement.items[i]?.trackId ?? null);
+              setSelectedTrack(null);
             }}
+            onAddSilence={() => {
+              const { entries, index } = insertSilence(arrangement, mix.positionRef.current);
+              setCustomOrder(entries);
+              setSelectedItem(index);
+            }}
+            onSilenceLength={(i, secs) => setCustomOrder(setSilenceLength(arrangement, i, secs))}
             onCutRange={() => {
               if (!range) return;
               setCustomOrder(cutTimeline(arrangement, byId, range.from, range.to, cutOut));
@@ -562,10 +601,7 @@ export default function App() {
             dropTimeRef={dropTimeRef}
             onRange={changeRange}
             onMoveItem={(from, to) => setCustomOrder(moveEntry(arrangement, from, to))}
-            onRemoveItem={(i) => {
-              setCustomOrder(removeAt(arrangement, i));
-              setSelectedItem(null);
-            }}
+            onRemoveItem={(i) => removePlay(i)}
             onResetOrder={() => setCustomOrder(null)}
             maxCrossfade={maxXf}
             onTransitionXf={(i, xf) => setCustomOrder(setTransitionXf(arrangement, i, xf))}

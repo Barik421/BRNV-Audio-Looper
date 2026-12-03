@@ -29,8 +29,8 @@ export interface Track {
   loudness?: number | null;
   /** Parts of the file to keep (file seconds) after trimming or cutting. */
   keep?: [number, number][] | null;
-  /** Always play together with the next track in the library. */
-  linkNext?: boolean;
+  /** Tracks with the same group id always play together, back to back (library order). */
+  groupId?: string | null;
 }
 
 export interface ReadyTrack extends Track {
@@ -45,6 +45,8 @@ export interface OrderEntry {
   keep?: [number, number][] | null;
   /** Crossfade with the previous play, seconds (dragged on the timeline). */
   xfIn?: number | null;
+  /** For a silence gap (trackId = SILENCE_ID): its length, seconds. */
+  silence?: number;
 }
 
 export interface ArrangementItem {
@@ -63,6 +65,8 @@ export interface ArrangementItem {
   xfIn: number;
   /** Per-play changes from the edited order, carried through edits. */
   override?: { keep?: [number, number][] | null; xfIn?: number | null };
+  /** True for a silence gap. */
+  silence?: boolean;
 }
 
 export interface Transition {
@@ -94,6 +98,8 @@ export interface Segment {
   keep?: [number, number][] | null;
   /** Overlap with the previous segment, seconds (per transition). */
   crossfadeIn?: number;
+  /** A gap of silence instead of a file. */
+  silence?: number;
 }
 
 export interface Layer {

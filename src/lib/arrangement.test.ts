@@ -136,7 +136,8 @@ describe("transitionPreviewSpec", () => {
 describe("links, cuts, gain and background layer", () => {
   it("keeps linked tracks together in shuffles", () => {
     const tracks = [track("intro", 60), track("main", 120), track("x", 90), track("y", 90)];
-    tracks[0].linkNext = true;
+    tracks[0].groupId = "g";
+    tracks[1].groupId = "g";
     expect(linkUnits(tracks)).toEqual([[0, 1], [2], [3]]);
     for (let seed = 0; seed < 50; seed++) {
       const arr = buildArrangement(tracks, "smart", seed, 5, 3600);
@@ -215,5 +216,37 @@ describe("timeline editing", () => {
     const rem = removeAt(arr, 0);
     expect(rem[0].trackId).toBe("b");
     expect(entriesFrom(arr)).toHaveLength(3);
+  });
+});
+
+import { insertSilence, SILENCE_ID } from "./arrangement";
+
+describe("groups and silence", () => {
+  it("links tracks that are not next to each other", () => {
+    const tracks = [track("a", 60), track("x", 90), track("b", 60), track("y", 90), track("c", 60)];
+    tracks[0].groupId = "g";
+    tracks[2].groupId = "g";
+    tracks[4].groupId = "g";
+    expect(linkUnits(tracks)).toEqual([[0, 2, 4], [1], [3]]);
+    for (let seed = 0; seed < 30; seed++) {
+      const ids = buildArrangement(tracks, "smart", seed, 0, 3600).items.map((i) => i.trackId);
+      ids.forEach((id, k) => {
+        if (id === "a" && k + 2 < ids.length) expect([ids[k + 1], ids[k + 2]]).toEqual(["b", "c"]);
+      });
+    }
+  });
+
+  it("puts a gap of silence on the timeline and renders it", () => {
+    const tracks = [track("a", 100), track("b", 100)];
+    const byId = new Map(tracks.map((t) => [t.id, t]));
+    const base = buildArrangement(tracks, "sequential", 1, 10, 400);
+    const { entries, index } = insertSilence(base, 95, 15);
+    expect(index).toBe(1);
+    const arr = buildArrangement(tracks, "sequential", 1, 10, 400, entries);
+    expect(arr.items[1]).toMatchObject({ trackId: SILENCE_ID, duration: 15, silence: true, xfIn: 0 });
+    expect(arr.items[1].start).toBe(100);
+    expect(arr.items[2].start).toBe(115);
+    const spec = rangeSpec(arr, byId, 0, 400, { fadeIn: 0, fadeOut: 0, sampleRate: 44100, masterGainDb: 0, matchLoudness: false });
+    expect(spec.layers[0].segments[1]).toMatchObject({ path: "", silence: 15 });
   });
 });

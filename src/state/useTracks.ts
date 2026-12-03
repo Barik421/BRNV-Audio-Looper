@@ -86,11 +86,30 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
 
   const setGain = useCallback((id: string, gainDb: number) => patchTrack(id, { gainDb }), [patchTrack]);
   const setKeep = useCallback((id: string, keep: [number, number][] | null) => patchTrack(id, { keep }), [patchTrack]);
-  const toggleLink = useCallback((id: string) => setTracks((ts) => ts.map((t) => (t.id === id ? { ...t, linkNext: !t.linkNext } : t))), []);
+  /** Puts two tracks in the same group (joining or merging existing groups). */
+  const link = useCallback((a: string, b: string) => {
+    if (a === b) return;
+    setTracks((ts) => {
+      const ga = ts.find((t) => t.id === a)?.groupId ?? null;
+      const gb = ts.find((t) => t.id === b)?.groupId ?? null;
+      const target = ga ?? gb ?? `g${Date.now().toString(36)}`;
+      return ts.map((t) => (t.id === a || t.id === b || (gb && t.groupId === gb) || (ga && t.groupId === ga) ? { ...t, groupId: target } : t));
+    });
+  }, []);
+  /** Takes a track out of its group; a group left with one track dissolves. */
+  const unlink = useCallback((id: string) => {
+    setTracks((ts) => {
+      const g = ts.find((t) => t.id === id)?.groupId;
+      if (!g) return ts;
+      const next = ts.map((t) => (t.id === id ? { ...t, groupId: null } : t));
+      const left = next.filter((t) => t.groupId === g);
+      return left.length === 1 ? next.map((t) => (t.groupId === g ? { ...t, groupId: null } : t)) : next;
+    });
+  }, []);
 
   const ready = useMemo(() => tracks.filter((t): t is ReadyTrack => t.status === "ready" && !!t.info), [tracks]);
   const byId = useMemo(() => new Map(ready.map((t) => [t.id, t])), [ready]);
   const loadingCount = tracks.length - ready.length;
 
-  return { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, toggleLink };
+  return { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, link, unlink };
 }

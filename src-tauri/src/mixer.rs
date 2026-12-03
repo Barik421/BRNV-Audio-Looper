@@ -50,6 +50,9 @@ pub struct Segment {
     /// Overlap with the previous segment, seconds. `None` = the layer's crossfade.
     #[serde(default)]
     pub crossfade_in: Option<f64>,
+    /// A gap of silence (seconds) instead of a file.
+    #[serde(default)]
+    pub silence: Option<f64>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -90,7 +93,7 @@ pub struct MixSpec {
 
 impl Default for Segment {
     fn default() -> Self {
-        Self { path: String::new(), start: 0.0, duration: None, gain: 1.0, keep: None, crossfade_in: None }
+        Self { path: String::new(), start: 0.0, duration: None, gain: 1.0, keep: None, crossfade_in: None, silence: None }
     }
 }
 impl Default for Layer {
@@ -125,6 +128,9 @@ impl MixSpec {
             }
             if l.segments.iter().any(|s| s.crossfade_in.is_some_and(|x| !(0.0..=MAX_CROSSFADE_SECONDS).contains(&x))) {
                 return Err("Crossfade must be between 0 and 30 seconds.".into());
+            }
+            if l.segments.iter().any(|s| s.silence.is_some_and(|d| !(0.0..=3600.0).contains(&d))) {
+                return Err("Silence must be between 0 and 60 minutes.".into());
             }
             if !(0.0..=8.0).contains(&l.gain) || l.segments.iter().any(|s| !(0.0..=16.0).contains(&s.gain)) {
                 return Err("Volume is out of range.".into());
@@ -201,6 +207,19 @@ pub fn soft_limit(x: f32) -> f32 {
     }
     let room = 1.0 - LIMIT_THRESHOLD;
     (LIMIT_THRESHOLD + room * ((a - LIMIT_THRESHOLD) / room).tanh()).copysign(x)
+}
+
+/// A stretch of digital silence (a gap the user put on the timeline).
+struct SilenceSource {
+    left: usize,
+}
+impl Source for SilenceSource {
+    fn read(&mut self, buf: &mut Vec<f32>, max: usize) -> Result<usize, String> {
+        let n = max.min(self.left);
+        self.left -= n;
+        buf.resize(buf.len() + n * CHANNELS, 0.0);
+        Ok(n)
+    }
 }
 
 /// One layer as a pull-based stream of crossfaded segments.
@@ -287,7 +306,10 @@ impl<'f> SequenceStream<'f> {
             let next = &self.segs[self.index % self.segs.len()];
             let next_xf = next.crossfade_in.unwrap_or(self.default_xf).clamp(0.0, MAX_CROSSFADE_SECONDS);
             self.xf = (next_xf * self.sample_rate as f64).round() as usize;
-            self.src = Some(self.factory.open(&seg, self.sample_rate)?);
+            self.src = Some(match seg.silence {
+                Some(d) => Box::new(SilenceSource { left: (d.max(0.0) * self.sample_rate as f64).round() as usize }),
+                None => self.factory.open(&seg, self.sample_rate)?,
+            });
             self.gain = seg.gain;
             self.path = seg.path.clone();
             self.decoded = 0;
@@ -1003,6 +1025,17 @@ mod tests {
         assert!(out[8 * 44_100 * CHANNELS].abs() < 0.01); // middle of A→B crossfade
         assert_eq!(out[(16 * 44_100 - 1) * CHANNELS], -0.5); // pure B up to the hard cut
         assert_eq!(out[16 * 44_100 * CHANNELS], 0.5); // hard cut into A
+    }
+
+    #[test]
+    fn silence_segments_leave_a_gap() {
+        // A 10 s, 5 s of silence (hard cuts), then B.
+        let mut s = spec(&["0.5:441000", "", "-0.5:441000"], 0.0, 25.0);
+        s.layers[0].segments[1].silence = Some(5.0);
+        let (_, out) = run(&s);
+        assert_eq!(out[(10 * 44_100 - 1) * CHANNELS], 0.5);
+        assert_eq!(out[12 * 44_100 * CHANNELS], 0.0);
+        assert_eq!(out[16 * 44_100 * CHANNELS], -0.5);
     }
 
     #[test]

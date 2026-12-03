@@ -5,6 +5,10 @@ export const MAX_ITEMS = 20_000;
 export const MAX_CROSSFADE = 30;
 /** Crossfade at cut points inside an edited track (must match the Rust engine). */
 export const EDIT_CROSSFADE = 0.03;
+/** Pseudo track id of a silence gap on the timeline. */
+export const SILENCE_ID = "__silence__";
+export const DEFAULT_SILENCE = 10;
+
 /** Loudness target for "match loudness" (streaming-platform standard). */
 export const LOUDNESS_TARGET = -14;
 /** Loudness matching never changes a track by more than this. */
@@ -97,18 +101,25 @@ export function* orderGenerator(n: number, mode: PlaybackMode, seed: number): Ge
 }
 
 /**
- * Groups linked tracks: a track with `linkNext` always plays right before the
- * next one in the library, so shuffles treat the chain as one unit.
+ * Playback units: every linked group plays as one block (its tracks back to
+ * back, in library order) and shuffles move the whole block; other tracks are
+ * units of one.
  */
 export function linkUnits(tracks: ReadyTrack[]): number[][] {
   const units: number[][] = [];
-  let cur: number[] = [];
+  const byGroup = new Map<string, number[]>();
   tracks.forEach((t, i) => {
-    cur.push(i);
-    if (!t.linkNext || i === tracks.length - 1) {
-      units.push(cur);
-      cur = [];
+    if (!t.groupId) {
+      units.push([i]);
+      return;
     }
+    let g = byGroup.get(t.groupId);
+    if (!g) {
+      g = [];
+      byGroup.set(t.groupId, g);
+      units.push(g); // the block sits where its first track is
+    }
+    g.push(i);
   });
   return units;
 }
@@ -137,7 +148,7 @@ export function buildArrangement(
   const items: ArrangementItem[] = [];
   const transitions: Transition[] = [];
   const byId = new Map(tracks.map((t, i) => [t.id, i]));
-  const order: OrderEntry[] = (customOrder ?? []).map((e) => (typeof e === "string" ? { trackId: e } : e)).filter((e) => byId.has(e.trackId));
+  const order: OrderEntry[] = (customOrder ?? []).map((e) => (typeof e === "string" ? { trackId: e } : e)).filter((e) => e.trackId === SILENCE_ID || byId.has(e.trackId));
   if (tracks.length === 0 || targetSeconds <= 0) {
     return { items, transitions, totalDuration: Math.max(0, targetSeconds), crossfade: xf };
   }
@@ -153,17 +164,18 @@ export function buildArrangement(
         })();
   while (items.length < MAX_ITEMS) {
     const entry = gen.next().value as OrderEntry;
-    const track = tracks[byId.get(entry.trackId)!];
-    const keep = entry.keep ?? track.keep ?? null;
-    const duration = keptDuration(keep, track.info.duration);
+    const isSilence = entry.trackId === SILENCE_ID;
+    const track = isSilence ? null : tracks[byId.get(entry.trackId)!];
+    const keep = isSilence ? null : (entry.keep ?? track!.keep ?? null);
+    const duration = isSilence ? Math.max(0.5, entry.silence ?? DEFAULT_SILENCE) : keptDuration(keep, track!.info.duration);
     const prev = items[items.length - 1];
     // Each transition may have its own crossfade; never more than half of either play.
     const xfIn = prev ? Math.max(0, Math.min(entry.xfIn ?? xf, MAX_CROSSFADE, prev.duration / 2, duration / 2)) : 0;
     const start = prev ? prev.end - xfIn : 0;
     const override = entry.keep != null || entry.xfIn != null ? { keep: entry.keep, xfIn: entry.xfIn } : undefined;
-    const item: ArrangementItem = { index: items.length, trackId: track.id, start, end: start + duration, duration, keep, xfIn, override };
+    const item: ArrangementItem = { index: items.length, trackId: entry.trackId, start, end: start + duration, duration, keep, xfIn, override, silence: isSilence || undefined };
     if (prev) {
-      transitions.push({ index: item.index, fromTrackId: prev.trackId, toTrackId: track.id, start: item.start, end: prev.end, crossfade: xfIn });
+      transitions.push({ index: item.index, fromTrackId: prev.trackId, toTrackId: entry.trackId, start: item.start, end: prev.end, crossfade: xfIn });
     }
     items.push(item);
     if (item.end >= targetSeconds) break;
@@ -187,7 +199,12 @@ export interface MixOptions {
   bed?: BedLayer | null;
 }
 
-function segmentFor(t: ReadyTrack, it: ArrangementItem, matchLoudness: boolean, start?: number, withXf = true): Segment {
+function segmentFor(t: ReadyTrack | undefined, it: ArrangementItem, matchLoudness: boolean, start?: number, withXf = true): Segment {
+  if (it.silence || !t) {
+    const s: Segment = { path: "", silence: round6(Math.max(0, it.duration - (start ?? 0))) };
+    if (withXf) s.crossfadeIn = round6(it.xfIn);
+    return s;
+  }
   const s: Segment = { path: t.path, gain: round6(dbToGain(trackGainDb(t, matchLoudness))) };
   if (it.keep && it.keep.length) s.keep = it.keep;
   if (start) s.start = round6(start);
@@ -215,9 +232,9 @@ function layerRange(arrangement: Arrangement, tracksById: Map<string, ReadyTrack
   const holdBack = hasNext ? items[j + 1].xfIn : 0;
   if (hasNext && it.duration - segStart < holdBack) segStart = Math.max(0, it.duration - holdBack);
   const skip = from - it.start - segStart;
-  const segments: Segment[] = [segmentFor(tracksById.get(it.trackId)!, it, matchLoudness, segStart, false)];
+  const segments: Segment[] = [segmentFor(tracksById.get(it.trackId), it, matchLoudness, segStart, false)];
   for (let k = j + 1; k < items.length && items[k].start < to; k++) {
-    segments.push(segmentFor(tracksById.get(items[k].trackId)!, items[k], matchLoudness));
+    segments.push(segmentFor(tracksById.get(items[k].trackId), items[k], matchLoudness));
   }
   return { segments, crossfade: xf, skip: round6(skip) };
 }
@@ -290,6 +307,7 @@ export function entriesFrom(arrangement: Arrangement): OrderEntry[] {
     .filter((it) => it.start < arrangement.totalDuration)
     .map((it) => {
       const e: OrderEntry = { trackId: it.trackId };
+      if (it.silence) e.silence = it.duration;
       if (it.override?.keep != null) e.keep = it.override.keep;
       if (it.override?.xfIn != null) e.xfIn = it.override.xfIn;
       return e;
@@ -311,6 +329,12 @@ export function cutTimeline(arrangement: Arrangement, tracksById: Map<string, Re
       out.push(e);
       return;
     }
+    if (it.silence) {
+      // Cutting into a silence gap just makes it shorter.
+      const left = it.duration - (s1 - s0);
+      if (left >= 0.5) out.push({ ...e, silence: Math.round(left * 10) / 10 });
+      return;
+    }
     const t = tracksById.get(it.trackId)!;
     const dur = t.info.duration;
     const f0 = editedToFile(it.keep, dur, s0 - it.start);
@@ -320,6 +344,29 @@ export function cutTimeline(arrangement: Arrangement, tracksById: Map<string, Re
     out.push({ ...e, keep: next ?? [[0, dur]] });
   });
   return out;
+}
+
+/** Index at which something dropped at time `t` is inserted. */
+export function insertIndex(arrangement: Arrangement, t: number): number {
+  const visible = arrangement.items.filter((it) => it.start < arrangement.totalDuration);
+  for (let k = 0; k < visible.length; k++) if (t < visible[k].start + visible[k].duration / 2) return k;
+  return visible.length;
+}
+
+/** Inserts a gap of silence at the boundary nearest to `t`. */
+export function insertSilence(arrangement: Arrangement, t: number, seconds = DEFAULT_SILENCE): { entries: OrderEntry[]; index: number } {
+  const entries = entriesFrom(arrangement);
+  const index = insertIndex(arrangement, t);
+  entries.splice(index, 0, { trackId: SILENCE_ID, silence: seconds, xfIn: 0 });
+  // A gap should start and end cleanly: no crossfade on either side.
+  if (entries[index + 1]) entries[index + 1] = { ...entries[index + 1], xfIn: 0 };
+  return { entries, index };
+}
+
+export function setSilenceLength(arrangement: Arrangement, index: number, seconds: number): OrderEntry[] {
+  const entries = entriesFrom(arrangement);
+  if (entries[index]?.trackId === SILENCE_ID) entries[index] = { ...entries[index], silence: Math.max(0.5, Math.min(3600, seconds)) };
+  return entries;
 }
 
 /** Inserts a play of `trackId` at timeline position `t` (before or after the play under it). */

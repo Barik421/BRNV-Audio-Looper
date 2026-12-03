@@ -37,7 +37,7 @@ const TIP_MARGIN = 8;
  * never clipped by scroll containers, and kept inside the window: it shifts
  * away from edges and flips below the trigger when there is no room above.
  */
-export function Tooltip({ content, children, side = "top" }: { content: ReactNode; children: ReactNode; side?: "top" | "bottom" }) {
+export function Tooltip({ content, children, side = "top", wide = false }: { content: ReactNode; children: ReactNode; side?: "top" | "bottom"; wide?: boolean }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; placed: "top" | "bottom" } | null>(null);
@@ -97,7 +97,7 @@ export function Tooltip({ content, children, side = "top" }: { content: ReactNod
           ref={tipRef}
           id={id}
           role="tooltip"
-          className={`tip tip--${pos?.placed ?? side}${open && pos ? " tip--open" : ""}`}
+          className={`tip tip--${pos?.placed ?? side}${open && pos ? " tip--open" : ""}${wide ? " tip--wide" : ""}`}
           style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: -9999 }}
         >
           {content}

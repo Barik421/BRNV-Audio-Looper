@@ -1,5 +1,8 @@
 import { AudioLines, ClipboardPaste, GripVertical, Link2, Link2Off, PanelLeftClose, Pause, Play, Plus, Scissors, Trash2, Upload } from "lucide-react";
 import { trackDuration } from "../lib/arrangement";
+import { TRACK_COLORS } from "../lib/colors";
+
+const groupColor = (n: number) => TRACK_COLORS[(n * 3 + 1) % TRACK_COLORS.length];
 import type { ReadyTrack } from "../lib/types";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { trackColor } from "../lib/colors";
@@ -28,7 +31,11 @@ interface Props {
   onPlay: (track: Track) => void;
   onStop: () => void;
   onEdit: (id: string) => void;
-  onToggleLink: (id: string) => void;
+  /** Track waiting to be linked (link mode), if any. */
+  linkingFrom: string | null;
+  onLinkStart: (id: string | null) => void;
+  onLink: (a: string, b: string) => void;
+  onUnlink: (id: string) => void;
   /** Dragging a track out of the library (onto the timeline). */
   onLibDrag: (d: { trackId: string; name: string; clientX: number; clientY: number } | null) => void;
   onLibDrop: (trackId: string, clientX: number, clientY: number) => void;
@@ -69,6 +76,15 @@ export function TrackLibrary(props: Props) {
         <EmptyLibrary dragActive={dragActive} disabled={disabled} onAdd={onAdd} />
       ) : (
         <>
+          {props.linkingFrom && (
+            <div className="link-banner" role="status">
+              <Link2 size={14} />
+              <span>{t("lib.linkPick", { name: tracks.find((x) => x.id === props.linkingFrom)?.fileName ?? "" })}</span>
+              <Button variant="ghost" size="sm" onClick={() => props.onLinkStart(null)}>
+                {t("bar.cancel")}
+              </Button>
+            </div>
+          )}
           <TrackList {...props} />
           <div className={`drop-hint${dragActive ? " is-active" : ""}`} aria-hidden>
             <Upload size={14} />
@@ -97,7 +113,10 @@ function EmptyLibrary({ dragActive, disabled, onAdd }: { dragActive: boolean; di
   );
 }
 
-function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop, onEdit, onToggleLink, onLibDrag, onLibDrop }: Props) {
+function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onPlay, onStop, onEdit, linkingFrom, onLinkStart, onLink, onUnlink, onLibDrag, onLibDrop }: Props) {
+  // Groups are numbered in the order they first appear in the library.
+  const groupNo = new Map<string, number>();
+  for (const t of tracks) if (t.groupId && !groupNo.has(t.groupId)) groupNo.set(t.groupId, groupNo.size + 1);
   // Drag a row (not its handle or buttons) onto the timeline to insert it there.
   const outDrag = useRef<{ id: string; name: string; x: number; y: number; active: boolean } | null>(null);
   const suppressClick = useRef(false);
@@ -179,13 +198,19 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
         return (
           <li
             key={t.id}
-            className={`track${selected ? " is-selected" : ""}${drag?.id === t.id ? " is-lifted" : ""}${t.status === "loading" ? " is-loading" : ""}${t.linkNext && i < tracks.length - 1 ? " is-linked" : ""}`}
+            className={`track${selected ? " is-selected" : ""}${drag?.id === t.id ? " is-lifted" : ""}${t.status === "loading" ? " is-loading" : ""}${t.groupId ? " is-grouped" : ""}${linkingFrom && linkingFrom !== t.id ? " is-link-target" : ""}${linkingFrom === t.id ? " is-link-source" : ""}`}
             onDoubleClick={() => t.status === "ready" && onEdit(t.id)}
             style={{ transform: offset ? `translateY(${offset}px)` : undefined, ["--track" as string]: color }}
             onPointerDown={(e) => onRowPointerDown(e, t)}
             onClick={() => {
               if (suppressClick.current) {
                 suppressClick.current = false;
+                return;
+              }
+              // In link mode a click picks the track to link with.
+              if (linkingFrom) {
+                if (linkingFrom !== t.id && t.status === "ready") onLink(linkingFrom, t.id);
+                onLinkStart(null);
                 return;
               }
               onSelect(selected ? null : t.id);
@@ -224,6 +249,11 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
                     </span>
                   )}
                   {t.gainDb !== 0 && <span className="track__badge track__badge--gain">{t.gainDb > 0 ? "+" : ""}{t.gainDb} dB</span>}
+                  {t.groupId && (
+                    <span className="track__badge track__badge--group" style={{ ["--g" as string]: groupColor(groupNo.get(t.groupId)!) }} title={tr("lib.groupTip")}>
+                      <Link2 size={9} /> {tr("lib.group", { n: groupNo.get(t.groupId)! })}
+                    </span>
+                  )}
                   {t.info.sampleRate > 0 && <span className="track__rate">{(t.info.sampleRate / 1000).toFixed(1).replace(/\.0$/, "")} kHz</span>}
                 </div>
               )}
@@ -258,18 +288,23 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
                   }}
                 />
               </Tooltip>
-              {i < tracks.length - 1 && (
-                <Tooltip content={t.linkNext ? tr("lib.unlink") : tr("lib.link")}>
+              {tracks.length > 1 && (
+                <Tooltip content={t.groupId ? tr("lib.unlink") : tr("lib.link")}>
                   <Button
                     variant="ghost"
                     size="sm"
-                    className={`track__link${t.linkNext ? " is-on" : ""}`}
-                    icon={t.linkNext ? <Link2 size={13} /> : <Link2Off size={13} />}
-                    aria-label={t.linkNext ? tr("lib.unlink") : tr("lib.link")}
-                    aria-pressed={!!t.linkNext}
+                    className={`track__link${t.groupId ? " is-on" : ""}${linkingFrom === t.id ? " is-active" : ""}`}
+                    icon={t.groupId ? <Link2Off size={13} /> : <Link2 size={13} />}
+                    aria-label={t.groupId ? tr("lib.unlink") : tr("lib.link")}
+                    aria-pressed={linkingFrom === t.id}
+                    disabled={t.status !== "ready"}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onToggleLink(t.id);
+                      if (linkingFrom && linkingFrom !== t.id) {
+                        onLink(linkingFrom, t.id);
+                        onLinkStart(null);
+                      } else if (t.groupId) onUnlink(t.id);
+                      else onLinkStart(linkingFrom === t.id ? null : t.id);
                     }}
                   />
                 </Tooltip>
