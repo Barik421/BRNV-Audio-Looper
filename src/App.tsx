@@ -5,7 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AlertTriangle, Library, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrangementView, type Range } from "./components/ArrangementView";
+import { ArrangementView, type DropTarget, type Range } from "./components/ArrangementView";
 import { ExportBar } from "./components/ExportBar";
 import { ExportSettings } from "./components/ExportSettings";
 import { Header } from "./components/Header";
@@ -16,11 +16,10 @@ import { Toasts } from "./components/Toasts";
 import { TrackLibrary } from "./components/TrackLibrary";
 import { Button } from "./components/ui";
 import { api, errorMessage, SUPPORTED_EXTENSIONS } from "./lib/api";
-import { bedArrangement, buildArrangement, cutTimeline, insertAt, insertSilence, maxCrossfadeFor, moveEntry, newSeed, rangeSpec, removeAt, setSilenceLength, setTransitionXf, SILENCE_ID, transitionPreviewSpec, type BedLayer, type MixOptions } from "./lib/arrangement";
-import { cutOut } from "./lib/edit";
+import { buildArrangement, maxCrossfadeFor, newSeed } from "./lib/arrangement";
+import { clipEnd, deleteClip, deleteRange, fitToTracks, fromArrangement, insertClip, overlapPreviewSpan, splitAt, splitClip, timelineSpec, type Overlap, type RenderOptions, type Timeline } from "./lib/timeline";
 import { TrackEditor } from "./components/TrackEditor";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { OrderEntry, ReadyTrack } from "./lib/types";
 import { formatDuration, formatLongDuration } from "./lib/format";
 import { I18nProvider, resolveLanguage, setCurrentLang, translate, translateBackend, translatePlural } from "./i18n";
 import type { StringKey } from "./i18n/strings";
@@ -68,25 +67,26 @@ export default function App() {
   const [version, setVersion] = useState("");
   const [engine, setEngine] = useState<EngineStatus | null>(null);
   const [seed, setSeed] = useState(newSeed);
-  const [customOrder, setCustomOrderRaw] = useState<OrderEntry[] | null>(null);
+  // Hand-edited clips; null = the mix generated from the playback mode.
+  const [edits, setEditsRaw] = useState<Timeline | null>(null);
   // Timeline edits can be undone with Ctrl+Z.
-  const orderHistory = useRef<(OrderEntry[] | null)[]>([]);
-  const setCustomOrder = useCallback((next: OrderEntry[] | null) => {
-    setCustomOrderRaw((prev) => {
-      if (prev !== next) orderHistory.current = [...orderHistory.current.slice(-49), prev];
+  const editHistory = useRef<(Timeline | null)[]>([]);
+  const setEdits = useCallback((next: Timeline | null) => {
+    setEditsRaw((prev) => {
+      if (prev !== next) editHistory.current = [...editHistory.current.slice(-99), prev];
       return next;
     });
   }, []);
-  const undoOrder = useCallback(() => {
-    const prev = orderHistory.current.pop();
+  const undoEdit = useCallback(() => {
+    const prev = editHistory.current.pop();
     if (prev === undefined) return false;
-    setCustomOrderRaw(prev);
+    setEditsRaw(prev);
     return true;
   }, []);
   const [linkingFrom, setLinkingFrom] = useState<string | null>(null);
-  const [selectedItem, setSelectedItem] = useState<number | null>(null);
+  const [selectedClip, setSelectedClip] = useState<string | null>(null);
   const [libDrag, setLibDrag] = useState<{ trackId: string; name: string; clientX: number; clientY: number } | null>(null);
-  const dropTimeRef = useRef<((x: number, y: number) => number | null) | null>(null);
+  const dropTargetRef = useRef<((x: number, y: number) => DropTarget) | null>(null);
   const scrubWasPlaying = useRef(false);
   const [range, setRange] = useState<Range | null>(null);
   const [useRange, setUseRange] = useState(false);
@@ -139,48 +139,47 @@ export default function App() {
   // ---------- arrangement ----------
   const targetSeconds = settings.durationMinutes * 60;
   const arrangement = useMemo(
-    () => buildArrangement(ready, settings.mode, seed, settings.crossfade, targetSeconds, customOrder),
-    [ready, settings.mode, seed, settings.crossfade, targetSeconds, customOrder],
+    () => buildArrangement(ready, settings.mode, seed, settings.crossfade, targetSeconds),
+    [ready, settings.mode, seed, settings.crossfade, targetSeconds],
   );
   const maxXf = maxCrossfadeFor(ready);
+  // What plays: your edited clips, or the generated mix as clips.
+  const timeline = useMemo(() => (edits ? fitToTracks(edits, byId) : fromArrangement(arrangement)), [edits, byId, arrangement]);
   useEffect(() => {
-    setSelectedItem((i) => (i !== null && i < arrangement.items.length && arrangement.items[i].start < arrangement.totalDuration ? i : null));
-  }, [arrangement]);
+    setSelectedClip((id) => (id && timeline.clips.some((c) => c.id === id) ? id : null));
+  }, [timeline]);
+  /** Applies an edit to the clips (undoable). */
+  const editTimeline = useCallback((next: Timeline) => setEdits(next), [setEdits]);
   const shortest = useMemo(() => {
     if (!ready.length) return null;
     const t = ready.reduce((a, b) => (a.info.duration <= b.info.duration ? a : b));
     return { name: t.fileName, duration: t.info.duration };
   }, [ready]);
   const fadeOut = settings.fadeOutEnabled ? settings.fadeOutSeconds : 0;
-  const [bed, setBed] = useState<BedLayer | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [maximized, setMaximized] = useState(false);
-  const bedArr = useMemo(() => (bed ? bedArrangement(bed, settings.durationMinutes * 60) : null), [bed, settings.durationMinutes]);
-  const mixOpts: MixOptions = useMemo(
+  const mixOpts: RenderOptions = useMemo(
     () => ({
       sampleRate: settings.sampleRate,
       fadeIn: settings.fadeInSeconds,
       fadeOut,
       masterGainDb: settings.masterGainDb,
       matchLoudness: settings.matchLoudness,
-      bed,
+      totalDuration: targetSeconds,
     }),
-    [settings.sampleRate, settings.fadeInSeconds, fadeOut, settings.masterGainDb, settings.matchLoudness, bed],
+    [settings.sampleRate, settings.fadeInSeconds, fadeOut, settings.masterGainDb, settings.matchLoudness, targetSeconds],
   );
 
-  // Mode changes and reshuffles replace a hand-edited order.
+  // Mode changes and reshuffles replace hand-edited clips (Ctrl+Z brings them back).
   const setMode = (m: PlaybackMode) => {
-    setCustomOrder(null);
+    if (edits) setEdits(null);
     update("mode", m);
   };
   const reshuffle = () => {
-    setCustomOrder(null);
+    if (edits) setEdits(null);
     setSeed(newSeed());
   };
-  const moveTrack = (from: number, to: number) => {
-    setCustomOrder(null);
-    move(from, to);
-  };
+  const moveTrack = (from: number, to: number) => move(from, to);
 
   // Keep the render range inside the mix.
   useEffect(() => {
@@ -206,8 +205,8 @@ export default function App() {
 
   // ---------- playback ----------
   const buildRange = useCallback(
-    (from: number, to: number) => rangeSpec(arrangement, byId, from, to, mixOpts),
-    [arrangement, byId, mixOpts],
+    (from: number, to: number) => timelineSpec(timeline, byId, from, to, mixOpts),
+    [timeline, byId, mixOpts],
   );
   const mix = useMixPlayer({ total: targetSeconds, sampleRate: settings.sampleRate, build: buildRange, onError: notify.error, errorTitle: t("toast.playbackStopped") });
 
@@ -225,13 +224,11 @@ export default function App() {
   const sequenceKey = useMemo(
     () =>
       JSON.stringify([
-        arrangement.crossfade,
-        arrangement.totalDuration,
-        arrangement.items.map((i) => i.trackId),
+        timeline,
         ready.map((r) => [r.id, r.gainDb, r.keep, r.loudness]),
-        { ...mixOpts, bed: bed ? [bed.track.id, bed.gainDb] : null },
+        mixOpts,
       ]),
-    [arrangement, ready, mixOpts, bed],
+    [timeline, ready, mixOpts],
   );
   const { stop: stopPlayer } = player;
   const live = useRef({ transition: false, mixPlaying: false, play: mix.play, position: mix.positionRef });
@@ -246,15 +243,13 @@ export default function App() {
     if (live.current.mixPlaying) live.current.play(live.current.position.current);
   }, [sequenceKey, stopPlayer]);
 
-  const previewTransition = useCallback(
-    (index: number) => {
-      const tr = arrangement.transitions.find((t) => t.index === index);
-      if (!tr) return;
+  const previewOverlap = useCallback(
+    (ov: Overlap) => {
       if (mix.state.playing) mix.pause();
-      const { spec, timelineStart } = transitionPreviewSpec(arrangement, tr, byId, mixOpts);
-      void player.playTransition(index, spec, timelineStart);
+      const [from, to] = overlapPreviewSpan(ov, targetSeconds);
+      void player.playTransition(ov.index, timelineSpec(timeline, byId, from, to, mixOpts), from);
     },
-    [arrangement, byId, mixOpts, player, mix],
+    [timeline, byId, mixOpts, player, mix, targetSeconds],
   );
   const playTrack = (id: string, path: string) => {
     if (mix.state.playing) mix.pause();
@@ -294,10 +289,7 @@ export default function App() {
       else if (p.type === "drop") {
         setDragActive(false);
         if (!canImportRef.current || !p.paths.length) return;
-        const dpr = window.devicePixelRatio || 1;
-        const target = document.elementFromPoint(p.position.x / dpr, p.position.y / dpr);
-        if (target?.closest(".bed-bar, .bed-drop")) void setBedRef.current(p.paths[0]);
-        else void importPaths(p.paths);
+        void importPaths(p.paths);
       }
     });
     return () => {
@@ -313,26 +305,6 @@ export default function App() {
     [remove, selectedTrack],
   );
 
-  // ---------- background layer ----------
-  const setBedFromPath = useCallback(async (picked: string) => {
-    try {
-      const info = await api.probeAudio(picked);
-      const track: ReadyTrack = { id: "bed", path: picked, fileName: info.fileName, colorIndex: 0, status: "ready", info, gainDb: 0 };
-      setBed({ track, gainDb: -6, crossfade: Math.min(5, Math.floor(info.duration / 2)) });
-      api.waveform(picked, 800).then((peaks) => setBed((b) => (b && b.track.path === picked ? { ...b, track: { ...b.track, peaks } } : b))).catch(() => {});
-    } catch (e) {
-      notify.error(t("toast.importFailed"), translateBackend(lang, errorMessage(e)));
-    }
-  }, [notify, t, lang]);
-  const addBed = useCallback(async () => {
-    if (!canImport) return;
-    const picked = await open({ multiple: false, directory: false, title: t("dialog.addBed"), filters: [{ name: t("dialog.audioFiles"), extensions: [...SUPPORTED_EXTENSIONS] }] });
-    if (typeof picked === "string") void setBedFromPath(picked);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canImport, t, setBedFromPath]);
-  const setBedRef = useRef(setBedFromPath);
-  setBedRef.current = setBedFromPath;
-
   // ---------- export ----------
   const chooseFolder = useCallback(async () => {
     const dir = await open({ directory: true, multiple: false, title: t("dialog.chooseFolder"), defaultPath: settings.folder ?? undefined });
@@ -343,7 +315,7 @@ export default function App() {
     ? t("block.checking")
     : !engine.available
       ? t("block.engine")
-      : ready.length === 0
+      : ready.length === 0 || timeline.clips.length === 0
         ? t("block.noTracks")
         : loadingCount > 0
           ? t("block.loading")
@@ -367,16 +339,16 @@ export default function App() {
     }
     player.stop();
     if (mix.state.playing) mix.pause();
-    const spec = rangeSpec(arrangement, byId, exportFrom, exportTo, mixOpts);
+    const spec = timelineSpec(timeline, byId, exportFrom, exportTo, mixOpts);
     const result = await exporter.start(spec, encoding, settings.folder, fileName.trim());
     if (result?.status === "completed") notify.success(t("toast.exportComplete"), result.fileName);
-  }, [blocker, exporting, settings, player, mix, arrangement, byId, exportFrom, exportTo, mixOpts, exporter, encoding, fileName, notify, t]);
+  }, [blocker, exporting, settings, player, mix, timeline, byId, exportFrom, exportTo, mixOpts, exporter, encoding, fileName, notify, t]);
 
   const qualityLabel = settings.format === "mp3" ? `MP3 ${settings.mp3Bitrate} kbps` : `WAV ${settings.wavBitDepth}-bit`;
   const lengthLabel = rangeActive
     ? t("bar.summaryRange", { from: formatDuration(exportFrom), to: formatDuration(exportTo), length: formatDuration(exportTo - exportFrom) })
     : formatLongDuration(targetSeconds);
-  const summary = `${lengthLabel} · ${qualityLabel} · ${t("bar.summaryCrossfade", { xf: arrangement.crossfade })} · ${customOrder ? t("mode.custom") : MODE_LABEL[settings.mode]}${
+  const summary = `${lengthLabel} · ${qualityLabel} · ${t("bar.summaryCrossfade", { xf: arrangement.crossfade })} · ${edits ? t("mode.custom") : MODE_LABEL[settings.mode]}${
     settings.fadeOutEnabled ? ` · ${t("bar.summaryFade", { n: settings.fadeOutSeconds })}` : ""
   }`;
 
@@ -386,22 +358,29 @@ export default function App() {
       const el = e.target as Element | null;
       if (!el || !el.closest) return;
       // Controls, rows, the timeline and dialogs manage their own selection.
-      if (el.closest("button, input, select, textarea, a, label, [role=slider], [role=radio], [role=switch], [role=separator], .track, .sequence__row, .arrangement__canvas, .minimap, dialog, .export-settings, .export-bar, .toast, .tip")) return;
+      if (el.closest("button, input, select, textarea, a, label, [role=slider], [role=radio], [role=switch], [role=separator], .track, .sequence__row, .arrangement__canvas, .lane-heads, .ctx-menu, .minimap, dialog, .export-settings, .export-bar, .toast, .tip")) return;
       setSelectedTrack(null);
-      setSelectedItem(null);
+      setSelectedClip(null);
       setRange(null);
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, []);
 
-  /** Removes one play from the mix (ripple) and says so — the mix refills to its length. */
-  const removePlay = (i: number) => {
-    const it = arrangement.items[i];
-    if (!it) return;
-    setCustomOrder(removeAt(arrangement, i));
-    setSelectedItem(null);
-    notify.info(t("toast.removedPlay", { name: it.trackId === SILENCE_ID ? t("arr.silence") : (byId.get(it.trackId)?.fileName ?? "") }), t("toast.undoHint"));
+  /** Deletes a clip; its place on the timeline becomes silence. */
+  const removeClip = (id: string) => {
+    const c = timeline.clips.find((x) => x.id === id);
+    if (!c) return;
+    editTimeline(deleteClip(timeline, id));
+    setSelectedClip(null);
+    notify.info(t("toast.removedPlay", { name: byId.get(c.trackId)?.fileName ?? "" }), t("toast.undoHint"));
+  };
+  /** S: cuts the selected clip at the playhead, or every clip under it. */
+  const splitAtPlayhead = () => {
+    const at = mix.positionRef.current;
+    const sel = selectedClip ? timeline.clips.find((c) => c.id === selectedClip) : undefined;
+    const next = sel && sel.start < at && at < clipEnd(sel) ? splitClip(timeline, sel.id, at) : splitAt(timeline, at);
+    if (next !== timeline) editTimeline(next);
   };
 
   // ---------- library → timeline drag ----------
@@ -409,11 +388,14 @@ export default function App() {
   const onLibDrop = useCallback(
     (trackId: string, clientX: number, clientY: number) => {
       setLibDrag(null);
-      const time = dropTimeRef.current?.(clientX, clientY);
-      if (time == null || !byId.has(trackId)) return;
-      setCustomOrder(insertAt(arrangement, trackId, time));
+      const target = dropTargetRef.current?.(clientX, clientY);
+      const track = byId.get(trackId);
+      if (!track || !target) return;
+      const { tl, id } = insertClip(timeline, track, target.time, target.lane);
+      editTimeline(tl);
+      setSelectedClip(id);
     },
-    [arrangement, byId],
+    [timeline, byId, editTimeline],
   );
 
   // ---------- keyboard shortcuts ----------
@@ -432,7 +414,7 @@ export default function App() {
         void paste();
       } else if (e.ctrlKey && k === "KeyZ" && !typing) {
         e.preventDefault();
-        if (undoOrder()) notify.info(t("toast.undone"));
+        if (undoEdit()) notify.info(t("toast.undone"));
       } else if (e.ctrlKey && k === "KeyE" && !typing) {
         e.preventDefault();
         void startExport();
@@ -459,9 +441,15 @@ export default function App() {
         void w.isFullscreen().then((f) => w.setFullscreen(!f));
       } else if (e.key === "Home") {
         mix.seek(0);
-      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedItem !== null && !exporting) {
+      } else if (k === "KeyS" && ready.length > 0 && !exporting) {
         e.preventDefault();
-        removePlay(selectedItem);
+        splitAtPlayhead();
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedClip !== null && !exporting) {
+        e.preventDefault();
+        removeClip(selectedClip);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && range && !exporting) {
+        e.preventDefault();
+        deleteSelectedRange();
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedTrack && !exporting) {
         e.preventDefault();
         removeTrack(selectedTrack);
@@ -471,13 +459,20 @@ export default function App() {
         if (player.state.target) player.stop();
         else if (linkingFrom) setLinkingFrom(null);
         else if (range) changeRange(null);
-        else if (selectedItem !== null) setSelectedItem(null);
+        else if (selectedClip !== null) setSelectedClip(null);
         else if (selectedTrack) setSelectedTrack(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  /** Removes what is inside the selected span from all lanes; silence stays. */
+  function deleteSelectedRange() {
+    if (!range) return;
+    editTimeline(deleteRange(timeline, range.from, range.to));
+    changeRange(null);
+  }
 
   const L = LAYOUT_LIMITS;
   const { layout: lay } = layout;
@@ -525,14 +520,8 @@ export default function App() {
               onLibDrop={onLibDrop}
               linkingFrom={linkingFrom}
               onLinkStart={setLinkingFrom}
-              onLink={(a, b) => {
-                setCustomOrder(null);
-                link(a, b);
-              }}
-              onUnlink={(id) => {
-                setCustomOrder(null);
-                unlink(id);
-              }}
+              onLink={link}
+              onUnlink={unlink}
               onCollapse={() => layout.patch({ libraryCollapsed: true })}
             />
           )}
@@ -551,9 +540,11 @@ export default function App() {
           />
         )}
         <div className="workspace__main">
-          {!maximized && <ModePanel mode={settings.mode} onChange={setMode} onReshuffle={reshuffle} trackCount={ready.length} customOrder={!!customOrder} />}
+          {!maximized && <ModePanel mode={settings.mode} onChange={setMode} onReshuffle={reshuffle} trackCount={ready.length} customOrder={!!edits} />}
           <ArrangementView
-            arrangement={arrangement}
+            timeline={timeline}
+            totalDuration={targetSeconds}
+            crossfade={arrangement.crossfade}
             tracksById={byId}
             selectedTrackId={selectedTrack}
             player={player.state}
@@ -561,9 +552,16 @@ export default function App() {
             range={range}
             analyzing={loadingCount > 0 || ready.some((t) => !t.peaks)}
             hasTracks={tracks.length > 0}
-            customOrder={!!customOrder}
+            edited={!!edits}
             modeLabel={MODE_LABEL[settings.mode]}
-            onPreviewTransition={previewTransition}
+            onChange={editTimeline}
+            onReset={() => setEdits(null)}
+            selectedClip={selectedClip}
+            onSelectClip={(id) => {
+              setSelectedClip(id);
+              if (id) setSelectedTrack(null);
+            }}
+            onPreviewOverlap={previewOverlap}
             onStop={player.stop}
             onPlayPause={playPause}
             onSeek={(t) => {
@@ -580,31 +578,8 @@ export default function App() {
               else if (scrubWasPlaying.current) mix.play(t);
               else mix.seek(t);
             }}
-            selectedItem={selectedItem}
-            onSelectItem={(i) => {
-              setSelectedItem(i);
-              setSelectedTrack(null);
-            }}
-            onAddSilence={() => {
-              const { entries, index } = insertSilence(arrangement, mix.positionRef.current);
-              setCustomOrder(entries);
-              setSelectedItem(index);
-            }}
-            onSilenceLength={(i, secs) => setCustomOrder(setSilenceLength(arrangement, i, secs))}
-            onCutRange={() => {
-              if (!range) return;
-              setCustomOrder(cutTimeline(arrangement, byId, range.from, range.to, cutOut));
-              changeRange(null);
-            }}
-            onEditTrack={setEditingId}
-            libDrag={libDrag}
-            dropTimeRef={dropTimeRef}
             onRange={changeRange}
-            onMoveItem={(from, to) => setCustomOrder(moveEntry(arrangement, from, to))}
-            onRemoveItem={(i) => removePlay(i)}
-            onResetOrder={() => setCustomOrder(null)}
-            maxCrossfade={maxXf}
-            onTransitionXf={(i, xf) => setCustomOrder(setTransitionXf(arrangement, i, xf))}
+            onDeleteRange={deleteSelectedRange}
             onTotalChange={(secs) => {
               const minutes = Math.round((secs / 60) * 1000) / 1000;
               patch({ durationMinutes: minutes, customDuration: !(DURATION_PRESETS as readonly number[]).includes(minutes) });
@@ -617,11 +592,9 @@ export default function App() {
             }}
             maximized={maximized}
             onToggleMaximize={() => setMaximized((m) => !m)}
-            bed={bed}
-            bedArrangement={bedArr}
-            onAddBed={addBed}
-            onRemoveBed={() => setBed(null)}
-            onBedGain={(db) => setBed((b) => (b ? { ...b, gainDb: db } : b))}
+            onEditTrack={setEditingId}
+            libDrag={libDrag}
+            dropTargetRef={dropTargetRef}
           />
         </div>
         {lay.settingsCollapsed ? (
@@ -661,20 +634,21 @@ export default function App() {
               onUseRange={setUseRange}
             />
           )}
+          <ExportBar
+            compact={lay.settingsCollapsed}
+            state={exporter.state}
+            summary={summary}
+            blocker={blocker}
+            totalDuration={exportTo - exportFrom}
+            onExport={startExport}
+            onCancel={exporter.cancel}
+            onDismiss={exporter.reset}
+            onOpenFolder={(p) => revealItemInDir(p).catch((e) => notify.error(t("toast.folderOpenFailed"), errorMessage(e)))}
+            onPlayResult={(p) => playTrack(`export:${p}`, p)}
+          />
         </div>
       </main>
 
-      <ExportBar
-        state={exporter.state}
-        summary={summary}
-        blocker={blocker}
-        totalDuration={exportTo - exportFrom}
-        onExport={startExport}
-        onCancel={exporter.cancel}
-        onDismiss={exporter.reset}
-        onOpenFolder={(p) => revealItemInDir(p).catch((e) => notify.error(t("toast.folderOpenFailed"), errorMessage(e)))}
-        onPlayResult={(p) => playTrack(`export:${p}`, p)}
-      />
 
       <SettingsDialog
         open={settingsOpen}
@@ -702,10 +676,7 @@ export default function App() {
         <TrackEditor
           track={byId.get(editingId)!}
           matchLoudness={settings.matchLoudness}
-          onKeep={(keep) => {
-            setCustomOrder(null);
-            setKeep(editingId, keep);
-          }}
+          onKeep={(keep) => setKeep(editingId, keep)}
           onGain={(db) => setGain(editingId, db)}
           onClose={() => setEditingId(null)}
           onBeforePlay={() => {

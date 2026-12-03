@@ -275,16 +275,6 @@ body.is-resizing, body.is-resizing * { cursor: col-resize !important; user-selec
 
 /* ---------- Arrangement head / background layer ---------- */
 .arrangement__head-right { display: flex; align-items: center; gap: 8px; }
-.bed-bar {
-  display: flex; align-items: center; gap: 10px; min-height: 40px; margin: 8px var(--s-2) 0; padding: 4px 8px 4px 12px;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-0); font-size: var(--fs-small);
-}
-.bed-bar__icon { flex: none; color: var(--text-3); }
-.bed-bar__label { flex: none; color: var(--text-2); font-weight: 600; }
-.bed-bar__name { min-width: 0; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; white-space: nowrap; }
-.bed-bar__hint { flex: 1; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
-.bed-bar__gain { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 120px; max-width: 280px; margin-left: auto; }
-.bed-bar__gain output { flex: none; min-width: 48px; color: var(--text-1); text-align: right; }
 
 /* ---------- Maximized arrangement ---------- */
 .app.is-maximized .workspace__main { padding: 12px; }

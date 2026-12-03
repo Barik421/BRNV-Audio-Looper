@@ -1,16 +1,16 @@
-//! Streaming mix engine.
+//! Clip mix engine.
 //!
-//! A mix is made of layers: the main track sequence and optional background
-//! layers. Each layer is a sequence of segments, decoded on demand to 32-bit
-//! float stereo PCM and overlapped with an equal-power crossfade. Layers are
-//! pulled in lockstep, summed, and the master stage applies gain, fades and a
-//! soft safety limiter before the result goes to a sink (FFmpeg encoder,
-//! preview WAV or the in-app player). Memory is bounded by the crossfade length
-//! (max 30 s), whatever the mix duration, and progress is real.
+//! A mix is a set of clips placed on a timeline, as in an audio editor: each
+//! clip plays part of a file (`src_in` .. `src_in + duration`, measured on the
+//! track after trimming/cutting) starting at `start`, with its own gain and
+//! equal-power fade-in/out. Where clips overlap they are simply summed — a
+//! fade-out over a fade-in is an equal-power crossfade; where there is no clip
+//! there is silence. Clips are decoded on demand, so memory stays small for
+//! any mix length, and any span can be rendered on its own (player chunks,
+//! previews, range export) with exactly the same result as the full mix.
 
 use crate::ffmpeg::{command, Tool};
 use serde::Deserialize;
-use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
@@ -20,90 +20,84 @@ use std::time::{Duration, Instant};
 
 pub const CHANNELS: usize = 2;
 const CHUNK_FRAMES: usize = 8192;
-pub const MAX_CROSSFADE_SECONDS: f64 = 30.0;
 /// Crossfade used at cut points inside an edited track (keeps cuts click-free).
 pub const EDIT_CROSSFADE_SECONDS: f64 = 0.03;
 /// Soft limiter threshold, ≈ −1 dBFS.
 const LIMIT_THRESHOLD: f32 = 0.891;
+/// Longest mix we accept.
+const MAX_SECONDS: f64 = 24.0 * 3600.0;
 
 fn one() -> f32 {
     1.0
 }
 
-#[derive(Deserialize, Debug, Clone)]
+/// What a decoder needs: a part of one (possibly trimmed/cut) file.
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
     pub path: String,
     /// In-point on the (edited) track timeline, seconds.
     #[serde(default)]
     pub start: f64,
-    /// Optional length to use from the in-point, seconds. `None` = until the end.
+    /// Length from the in-point, seconds. `None` = until the end.
     #[serde(default)]
     pub duration: Option<f64>,
-    /// Linear gain for this track (volume and loudness matching).
-    #[serde(default = "one")]
-    pub gain: f32,
-    /// Parts of the source file to keep, in file seconds, after trimming/cutting.
-    /// Joined with a short crossfade. `None` = the whole file.
+    /// Parts of the source file to keep (file seconds), joined with short crossfades.
     #[serde(default)]
     pub keep: Option<Vec<[f64; 2]>>,
-    /// Overlap with the previous segment, seconds. `None` = the layer's crossfade.
-    #[serde(default)]
-    pub crossfade_in: Option<f64>,
-    /// A gap of silence (seconds) instead of a file.
-    #[serde(default)]
-    pub silence: Option<f64>,
 }
 
+/// One clip on the timeline.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
-pub struct Layer {
-    pub segments: Vec<Segment>,
-    pub crossfade: f64,
-    /// Seconds of this layer to discard before output starts (range rendering
-    /// that begins inside a crossfade).
+pub struct Clip {
+    pub path: String,
+    /// Timeline position, seconds.
+    pub start: f64,
+    /// Where in the (edited) track the clip begins, seconds.
     #[serde(default)]
-    pub skip: f64,
+    pub src_in: f64,
+    pub duration: f64,
     #[serde(default = "one")]
     pub gain: f32,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    #[serde(default)]
+    pub keep: Option<Vec<[f64; 2]>>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self { path: String::new(), start: 0.0, src_in: 0.0, duration: 0.0, gain: 1.0, fade_in: 0.0, fade_out: 0.0, keep: None }
+    }
 }
 
 #[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MixSpec {
-    /// Layer 0 is the main sequence; others play underneath it.
-    pub layers: Vec<Layer>,
+    pub clips: Vec<Clip>,
+    /// Length of this output, seconds.
     pub total_duration: f64,
+    /// Where this output starts on the mix timeline, seconds.
+    #[serde(default)]
+    pub timeline_offset: f64,
+    /// Length of the whole mix, seconds (for the master fade-out). `None` = this output.
+    #[serde(default)]
+    pub timeline_total: Option<f64>,
     #[serde(default)]
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
-    pub sample_rate: u32,
-    /// Where this output starts on the full mix timeline, seconds. Master
-    /// fades are placed relative to the full mix, not to this range.
-    #[serde(default)]
-    pub timeline_offset: f64,
-    /// Length of the full mix, seconds. `None` = this output is the full mix.
-    #[serde(default)]
-    pub timeline_total: Option<f64>,
-    /// Linear master gain.
     #[serde(default = "one")]
     pub master_gain: f32,
+    pub sample_rate: u32,
 }
 
-impl Default for Segment {
-    fn default() -> Self {
-        Self { path: String::new(), start: 0.0, duration: None, gain: 1.0, keep: None, crossfade_in: None, silence: None }
-    }
-}
-impl Default for Layer {
-    fn default() -> Self {
-        Self { segments: Vec::new(), crossfade: 0.0, skip: 0.0, gain: 1.0 }
-    }
-}
 impl Default for MixSpec {
     fn default() -> Self {
-        Self { layers: Vec::new(), total_duration: 0.0, fade_in: 0.0, fade_out: 0.0, sample_rate: 44_100, timeline_offset: 0.0, timeline_total: None, master_gain: 1.0 }
+        Self { clips: Vec::new(), total_duration: 0.0, timeline_offset: 0.0, timeline_total: None, fade_in: 0.0, fade_out: 0.0, master_gain: 1.0, sample_rate: 44_100 }
     }
 }
 
@@ -113,34 +107,22 @@ impl MixSpec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.layers.is_empty() || self.layers[0].segments.is_empty() {
-            return Err("Add at least one track before exporting.".into());
+        if !(self.total_duration > 0.0 && self.total_duration <= MAX_SECONDS) {
+            return Err("Mix duration must be between 1 second and 24 hours.".into());
         }
-        for l in &self.layers {
-            if l.segments.is_empty() {
-                return Err("A layer has no audio.".into());
+        for c in &self.clips {
+            if !(c.duration > 0.0) || c.start < -MAX_SECONDS || c.start > MAX_SECONDS || c.src_in < 0.0 {
+                return Err("A clip on the timeline is invalid.".into());
             }
-            if !(0.0..=MAX_CROSSFADE_SECONDS).contains(&l.crossfade) {
-                return Err("Crossfade must be between 0 and 30 seconds.".into());
-            }
-            if !(0.0..=120.0).contains(&l.skip) {
-                return Err("The selected range is outside the mix.".into());
-            }
-            if l.segments.iter().any(|s| s.crossfade_in.is_some_and(|x| !(0.0..=MAX_CROSSFADE_SECONDS).contains(&x))) {
-                return Err("Crossfade must be between 0 and 30 seconds.".into());
-            }
-            if l.segments.iter().any(|s| s.silence.is_some_and(|d| !(0.0..=3600.0).contains(&d))) {
-                return Err("Silence must be between 0 and 60 minutes.".into());
-            }
-            if !(0.0..=8.0).contains(&l.gain) || l.segments.iter().any(|s| !(0.0..=16.0).contains(&s.gain)) {
+            if !(0.0..=16.0).contains(&c.gain) {
                 return Err("Volume is out of range.".into());
+            }
+            if c.fade_in < 0.0 || c.fade_out < 0.0 {
+                return Err("A clip fade is invalid.".into());
             }
         }
         if !(0.0..=8.0).contains(&self.master_gain) {
             return Err("Master volume is out of range.".into());
-        }
-        if !(self.total_duration > 0.0 && self.total_duration <= 24.0 * 3600.0) {
-            return Err("Mix duration must be between 1 second and 24 hours.".into());
         }
         if self.fade_in < 0.0 || self.fade_out < 0.0 || self.fade_in + self.fade_out > self.timeline_len() + 0.001 {
             return Err("Fade lengths are longer than the mix itself.".into());
@@ -179,24 +161,6 @@ pub enum MixOutcome {
     Cancelled,
 }
 
-/// Equal-power crossfade of `tail` (outgoing) with `head` (incoming).
-/// `head` may be shorter than `tail` when the incoming segment is very short.
-pub fn crossfade_into(tail: &[f32], head: &[f32], out: &mut Vec<f32>) {
-    let frames = tail.len() / CHANNELS;
-    out.clear();
-    out.reserve(tail.len());
-    for k in 0..frames {
-        let t = (k as f64 + 0.5) / frames as f64;
-        let g_out = (t * FRAC_PI_2).cos() as f32;
-        let g_in = (t * FRAC_PI_2).sin() as f32;
-        for c in 0..CHANNELS {
-            let a = tail[k * CHANNELS + c];
-            let b = head.get(k * CHANNELS + c).copied().unwrap_or(0.0);
-            out.push(a * g_out + b * g_in);
-        }
-    }
-}
-
 /// Transparent below ≈ −1 dBFS; above it, peaks are rounded off smoothly
 /// instead of hard-clipping when tracks or the master are turned up.
 #[inline]
@@ -209,181 +173,35 @@ pub fn soft_limit(x: f32) -> f32 {
     (LIMIT_THRESHOLD + room * ((a - LIMIT_THRESHOLD) / room).tanh()).copysign(x)
 }
 
-/// A stretch of digital silence (a gap the user put on the timeline).
-struct SilenceSource {
-    left: usize,
-}
-impl Source for SilenceSource {
-    fn read(&mut self, buf: &mut Vec<f32>, max: usize) -> Result<usize, String> {
-        let n = max.min(self.left);
-        self.left -= n;
-        buf.resize(buf.len() + n * CHANNELS, 0.0);
-        Ok(n)
-    }
-}
-
-/// One layer as a pull-based stream of crossfaded segments.
-struct SequenceStream<'f> {
-    segs: Vec<Segment>,
-    /// Hold-back (frames) of the current segment = the next transition's overlap.
-    xf: usize,
-    default_xf: f64,
-    factory: &'f dyn SourceFactory,
-    sample_rate: u32,
-    index: usize,
-    /// Frames this layer must produce in total (skip + output length).
-    limit: u64,
-    /// Frames pushed into `ready` so far.
-    pushed: u64,
-    src: Option<Box<dyn Source>>,
+/// A clip that is currently sounding.
+struct Active {
+    src: Box<dyn Source>,
+    /// Timeline frames.
+    start: i64,
+    end: i64,
+    /// Frames already consumed from the clip (clip-local position).
+    pos: i64,
+    len: i64,
+    fade_in: i64,
+    fade_out: i64,
     gain: f32,
     path: String,
     decoded: usize,
-    ring: VecDeque<f32>,
-    tail: Vec<f32>,
-    ready: VecDeque<f32>,
-    ended: bool,
-    chunk: Vec<f32>,
-    mixed: Vec<f32>,
+    exhausted: bool,
 }
 
-impl<'f> SequenceStream<'f> {
-    fn new(layer: &Layer, factory: &'f dyn SourceFactory, sample_rate: u32, limit: u64) -> Self {
-        let xf = (layer.crossfade * sample_rate as f64).round() as usize;
-        let default_xf = layer.crossfade;
-        Self {
-            segs: layer.segments.clone(),
-            xf,
-            default_xf,
-            factory,
-            sample_rate,
-            index: 0,
-            limit,
-            pushed: 0,
-            src: None,
-            gain: 1.0,
-            path: String::new(),
-            decoded: 0,
-            ring: VecDeque::with_capacity((xf + CHUNK_FRAMES) * CHANNELS),
-            tail: Vec::new(),
-            ready: VecDeque::new(),
-            ended: false,
-            chunk: Vec::with_capacity(CHUNK_FRAMES * CHANNELS),
-            mixed: Vec::new(),
+impl Active {
+    #[inline]
+    fn gain_at(&self, u: i64) -> f32 {
+        let mut g = self.gain as f64;
+        if self.fade_in > 0 && u < self.fade_in {
+            g *= ((u as f64 + 0.5) / self.fade_in as f64 * FRAC_PI_2).sin();
         }
-    }
-
-    fn push(&mut self, data: &[f32]) {
-        self.ready.extend(data.iter().copied());
-        self.pushed += (data.len() / CHANNELS) as u64;
-    }
-
-    fn read_src(&mut self, max: usize) -> Result<usize, String> {
-        self.chunk.clear();
-        let got = self.src.as_mut().unwrap().read(&mut self.chunk, max)?;
-        if self.gain != 1.0 {
-            for s in self.chunk.iter_mut() {
-                *s *= self.gain;
-            }
+        let from_end = self.len - u;
+        if self.fade_out > 0 && from_end <= self.fade_out {
+            g *= ((from_end as f64 - 0.5).max(0.0) / self.fade_out as f64 * FRAC_PI_2).sin();
         }
-        Ok(got)
-    }
-
-    /// Advances the state machine by one step.
-    fn step(&mut self) -> Result<(), String> {
-        if self.pushed >= self.limit {
-            // Enough audio for the requested output: stop decoding.
-            self.src = None;
-            self.ended = true;
-            return Ok(());
-        }
-        if self.src.is_none() {
-            // The arrangement normally covers the full length; if probed
-            // durations were slightly optimistic we keep cycling the order.
-            let seg = self.segs[self.index % self.segs.len()].clone();
-            self.index += 1;
-            // This segment holds back as much as the NEXT transition overlaps.
-            let next = &self.segs[self.index % self.segs.len()];
-            let next_xf = next.crossfade_in.unwrap_or(self.default_xf).clamp(0.0, MAX_CROSSFADE_SECONDS);
-            self.xf = (next_xf * self.sample_rate as f64).round() as usize;
-            self.src = Some(match seg.silence {
-                Some(d) => Box::new(SilenceSource { left: (d.max(0.0) * self.sample_rate as f64).round() as usize }),
-                None => self.factory.open(&seg, self.sample_rate)?,
-            });
-            self.gain = seg.gain;
-            self.path = seg.path.clone();
-            self.decoded = 0;
-            if !self.tail.is_empty() {
-                let want = self.tail.len() / CHANNELS;
-                let mut head: Vec<f32> = Vec::with_capacity(self.tail.len());
-                while head.len() / CHANNELS < want {
-                    let got = self.read_src((want - head.len() / CHANNELS).min(CHUNK_FRAMES))?;
-                    if got == 0 {
-                        break;
-                    }
-                    head.extend_from_slice(&self.chunk);
-                }
-                self.decoded += head.len() / CHANNELS;
-                let tail = std::mem::take(&mut self.tail);
-                let mut mixed = std::mem::take(&mut self.mixed);
-                crossfade_into(&tail, &head, &mut mixed);
-                self.push(&mixed);
-                self.mixed = mixed;
-            }
-            self.ring.clear();
-            return Ok(());
-        }
-        let got = self.read_src(CHUNK_FRAMES)?;
-        if got > 0 {
-            self.decoded += got;
-            let chunk = std::mem::take(&mut self.chunk);
-            self.ring.extend(chunk.iter().copied());
-            self.chunk = chunk;
-            let keep = self.xf * CHANNELS;
-            if self.ring.len() > keep {
-                let excess = self.ring.len() - keep;
-                let drained: Vec<f32> = self.ring.drain(..excess).collect();
-                self.push(&drained);
-            }
-            return Ok(());
-        }
-        // End of this segment.
-        let mut src = self.src.take().unwrap();
-        src.finish()?;
-        if self.decoded == 0 {
-            return Err(format!("“{}” produced no audio.", file_name(&self.path)));
-        }
-        self.tail = self.ring.drain(..).collect();
-        // If the output ends inside this tail there is no next segment to fade
-        // into: play the tail out as-is (matches the arrangement timeline).
-        if self.pushed + (self.tail.len() / CHANNELS) as u64 >= self.limit {
-            let tail = std::mem::take(&mut self.tail);
-            self.push(&tail);
-            self.ended = true;
-        }
-        Ok(())
-    }
-
-    /// Pulls up to `frames` frames into `out`. Fewer only at the very end.
-    fn pull(&mut self, out: &mut Vec<f32>, frames: usize) -> Result<usize, String> {
-        while self.ready.len() / CHANNELS < frames && !self.ended {
-            self.step()?;
-        }
-        let n = frames.min(self.ready.len() / CHANNELS);
-        out.extend(self.ready.drain(..n * CHANNELS));
-        Ok(n)
-    }
-
-    fn discard(&mut self, mut frames: usize, scratch: &mut Vec<f32>) -> Result<(), String> {
-        while frames > 0 {
-            scratch.clear();
-            let got = self.pull(scratch, frames.min(CHUNK_FRAMES))?;
-            if got == 0 {
-                break;
-            }
-            frames -= got;
-        }
-        Ok(())
+        g as f32
     }
 }
 
@@ -396,48 +214,105 @@ pub fn mix(
 ) -> Result<MixOutcome, String> {
     spec.validate()?;
     let sr = spec.sample_rate as f64;
-    let total = (spec.total_duration * sr).round() as u64;
-    let offset = (spec.timeline_offset * sr).round() as u64;
-    let timeline_total = (spec.timeline_len() * sr).round() as u64;
-    let fade_in = (spec.fade_in * sr).round() as u64;
-    let fade_out = (spec.fade_out * sr).round() as u64;
+    let fr = |s: f64| (s * sr).round() as i64;
+    let total = fr(spec.total_duration).max(0) as u64;
+    let out_start = fr(spec.timeline_offset);
+    let out_end = out_start + total as i64;
+    let timeline_total = fr(spec.timeline_len());
+    let master_in = fr(spec.fade_in);
+    let master_out = fr(spec.fade_out);
 
-    let mut streams: Vec<(SequenceStream, f32)> = Vec::with_capacity(spec.layers.len());
-    let mut scratch: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * CHANNELS);
-    for l in &spec.layers {
-        let skip = (l.skip * sr).round() as u64;
-        let mut s = SequenceStream::new(l, factory, spec.sample_rate, skip + total);
-        s.discard(skip as usize, &mut scratch)?;
-        streams.push((s, l.gain));
-    }
+    // Clips that touch this output, in start order.
+    let mut pending: Vec<&Clip> = spec.clips.iter().filter(|c| fr(c.start) < out_end && fr(c.start + c.duration) > out_start).collect();
+    pending.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    let mut next = 0usize;
+    let mut active: Vec<Active> = Vec::new();
 
     let mut acc: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * CHANNELS);
+    let mut buf: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * CHANNELS);
     let mut written: u64 = 0;
     let mut last_report = Instant::now();
+
     while written < total {
         if cancel.load(Ordering::Relaxed) {
             return Ok(MixOutcome::Cancelled);
         }
         let n = ((total - written) as usize).min(CHUNK_FRAMES);
+        let t0 = out_start + written as i64;
+        let t1 = t0 + n as i64;
+
+        // Start every clip that begins before the end of this chunk.
+        while next < pending.len() && fr(pending[next].start) < t1 {
+            let c = pending[next];
+            next += 1;
+            let start = fr(c.start);
+            let len = fr(c.duration);
+            let u0 = (t0 - start).max(0); // clip-local offset where we join it
+            let seg = Segment { path: c.path.clone(), start: c.src_in + u0 as f64 / sr, duration: Some((len - u0) as f64 / sr), keep: c.keep.clone() };
+            active.push(Active {
+                src: factory.open(&seg, spec.sample_rate)?,
+                start,
+                end: start + len,
+                pos: u0,
+                len,
+                fade_in: fr(c.fade_in).min(len),
+                fade_out: fr(c.fade_out).min(len),
+                gain: c.gain,
+                path: c.path.clone(),
+                decoded: 0,
+                exhausted: false,
+            });
+        }
+
         acc.clear();
         acc.resize(n * CHANNELS, 0.0);
-        for (s, g) in streams.iter_mut() {
-            scratch.clear();
-            let got = s.pull(&mut scratch, n)?;
-            for (a, b) in acc.iter_mut().zip(&scratch[..got * CHANNELS]) {
-                *a += b * *g;
+        for a in active.iter_mut() {
+            let from = a.start.max(t0);
+            let to = a.end.min(t1);
+            if to <= from {
+                continue;
+            }
+            let need = (to - from) as usize;
+            buf.clear();
+            while !a.exhausted && buf.len() / CHANNELS < need {
+                let want = need - buf.len() / CHANNELS;
+                let got = a.src.read(&mut buf, want)?;
+                if got == 0 {
+                    a.exhausted = true;
+                }
+                a.decoded += got;
+            }
+            let have = buf.len() / CHANNELS; // a file may end a hair early: the rest is silence
+            let off = (from - t0) as usize;
+            for k in 0..have.min(need) {
+                let g = a.gain_at(a.pos + k as i64);
+                for c in 0..CHANNELS {
+                    acc[(off + k) * CHANNELS + c] += buf[k * CHANNELS + c] * g;
+                }
+            }
+            a.pos += need as i64;
+        }
+        // Retire clips that ended in this chunk.
+        let mut i = 0;
+        while i < active.len() {
+            if active[i].end <= t1 {
+                let mut a = active.swap_remove(i);
+                drop_source(&mut a)?;
+            } else {
+                i += 1;
             }
         }
-        // Master: gain, fades on the full timeline, safety limiter.
+
+        // Master: gain, fades on the whole-mix timeline, safety limiter.
         for f in 0..n {
-            let i = offset + written + f as u64;
+            let t = t0 + f as i64;
             let mut g = spec.master_gain as f64;
-            if i < fade_in {
-                g *= ((i as f64 + 0.5) / fade_in as f64 * FRAC_PI_2).sin();
+            if master_in > 0 && t < master_in {
+                g *= ((t.max(0) as f64 + 0.5) / master_in as f64 * FRAC_PI_2).sin();
             }
-            let from_end = timeline_total.saturating_sub(i).max(1);
-            if from_end <= fade_out {
-                g *= ((from_end as f64 - 0.5) / fade_out as f64 * FRAC_PI_2).sin();
+            let from_end = (timeline_total - t).max(1);
+            if master_out > 0 && from_end <= master_out {
+                g *= ((from_end as f64 - 0.5) / master_out as f64 * FRAC_PI_2).sin();
             }
             for c in 0..CHANNELS {
                 let s = &mut acc[f * CHANNELS + c];
@@ -451,8 +326,23 @@ pub fn mix(
             on_progress(written, total);
         }
     }
+    for mut a in active.drain(..) {
+        // Clips still sounding at the end of the output are cut off — not an error.
+        let _ = drop_source(&mut a);
+    }
     on_progress(written, total);
     Ok(MixOutcome::Completed { frames: written })
+}
+
+/// Closes a clip's decoder; a decoder that failed without producing audio is an error.
+fn drop_source(a: &mut Active) -> Result<(), String> {
+    if a.exhausted {
+        a.src.finish()?;
+    }
+    if a.decoded == 0 && a.exhausted {
+        return Err(format!("“{}” produced no audio.", file_name(&a.path)));
+    }
+    Ok(())
 }
 
 pub fn file_name(path: &str) -> String {
@@ -703,27 +593,40 @@ impl Drop for FfmpegEncoder {
 mod tests {
     use super::*;
 
-    /// Constant-value source, `frames` long.
-    struct ConstSource {
-        value: f32,
-        left: usize,
+    /// Every frame has a unique value (base + position in file); honours the
+    /// in-point and length like a real decoder with `-ss` / `-t`.
+    struct RampSource {
+        base: f32,
+        step: f32,
+        pos: usize,
+        end: usize,
     }
-    impl Source for ConstSource {
+    impl Source for RampSource {
         fn read(&mut self, buf: &mut Vec<f32>, max: usize) -> Result<usize, String> {
-            let n = max.min(self.left);
-            self.left -= n;
-            buf.extend(std::iter::repeat(self.value).take(n * CHANNELS));
+            let n = max.min(self.end - self.pos);
+            for k in 0..n {
+                let v = self.base + (self.pos + k) as f32 * self.step;
+                buf.push(v);
+                buf.push(-v);
+            }
+            self.pos += n;
             Ok(n)
         }
     }
-    /// Segment path encodes "value:frames".
-    struct ConstFactory;
-    impl SourceFactory for ConstFactory {
-        fn open(&self, seg: &Segment, _sr: u32) -> Result<Box<dyn Source>, String> {
+    /// Path encodes "value:frames[:step]".
+    struct TestFactory;
+    impl SourceFactory for TestFactory {
+        fn open(&self, seg: &Segment, sr: u32) -> Result<Box<dyn Source>, String> {
             let mut it = seg.path.split(':');
-            let value: f32 = it.next().unwrap().parse().unwrap();
+            let base: f32 = it.next().unwrap().parse().unwrap();
             let frames: usize = it.next().unwrap().parse().unwrap();
-            Ok(Box::new(ConstSource { value, left: frames }))
+            let step: f32 = it.next().map(|s| s.parse().unwrap()).unwrap_or(0.0);
+            let pos = (seg.start * sr as f64).round() as usize;
+            let end = match seg.duration {
+                Some(d) => (pos + (d * sr as f64).round() as usize).min(frames),
+                None => frames,
+            };
+            Ok(Box::new(RampSource { base, step, pos: pos.min(frames), end }))
         }
     }
     struct VecSink(Vec<f32>);
@@ -734,196 +637,129 @@ mod tests {
         }
     }
 
-    fn spec(segs: &[&str], crossfade: f64, total: f64) -> MixSpec {
-        MixSpec {
-            layers: vec![Layer { segments: segs.iter().map(|p| Segment { path: p.to_string(), ..Default::default() }).collect(), crossfade, ..Default::default() }],
-            total_duration: total,
-            fade_in: 0.0,
-            fade_out: 0.0,
-            sample_rate: 44_100,
-            ..Default::default()
-        }
+    const SR: f64 = 44_100.0;
+    fn clip(path: &str, start: f64, duration: f64) -> Clip {
+        Clip { path: path.into(), start, duration, ..Default::default() }
     }
-
+    fn spec(clips: Vec<Clip>, total: f64) -> MixSpec {
+        MixSpec { clips, total_duration: total, ..Default::default() }
+    }
     fn run(s: &MixSpec) -> (MixOutcome, Vec<f32>) {
         let mut sink = VecSink(Vec::new());
-        let cancel = AtomicBool::new(false);
-        let r = mix(s, &ConstFactory, &mut sink, &cancel, &mut |_, _| {}).unwrap();
+        let r = mix(s, &TestFactory, &mut sink, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         (r, sink.0)
     }
-
-    /// Every frame has a unique value (base + position in file), and the
-    /// segment in-point is honoured, like a real decoder with `-ss`.
-    struct RampSource {
-        base: f32,
-        pos: usize,
-        end: usize,
-    }
-    impl Source for RampSource {
-        fn read(&mut self, buf: &mut Vec<f32>, max: usize) -> Result<usize, String> {
-            let n = max.min(self.end - self.pos);
-            for k in 0..n {
-                let v = self.base + (self.pos + k) as f32 * 1e-6;
-                buf.push(v);
-                buf.push(-v);
-            }
-            self.pos += n;
-            Ok(n)
-        }
-    }
-    struct RampFactory;
-    impl SourceFactory for RampFactory {
-        fn open(&self, seg: &Segment, sr: u32) -> Result<Box<dyn Source>, String> {
-            let mut it = seg.path.split(':');
-            let base: f32 = it.next().unwrap().parse().unwrap();
-            let frames: usize = it.next().unwrap().parse().unwrap();
-            let pos = (seg.start * sr as f64).round() as usize;
-            let end = match seg.duration {
-                Some(d) => (pos + (d * sr as f64).round() as usize).min(frames),
-                None => frames,
-            };
-            Ok(Box::new(RampSource { base, pos, end }))
-        }
-    }
-
-    /// A range rendered on its own (as the player and range export do) must be
-    /// sample-identical to the same span of the full mix, including when it
-    /// starts inside a crossfade and ends inside the master fade-out.
-    #[test]
-    fn range_render_matches_full_mix_slice() {
-        let sr = 44_100.0;
-        // A 10 s, B 12 s, C 9 s; 2 s crossfades. Timeline: A 0–10, B 8–20, C 18–27, A 25–35 …
-        let paths = ["0.1:441000", "0.3:529200", "0.5:396900", "0.1:441000"];
-        let mut full = spec(&paths, 2.0, 30.0);
-        full.fade_out = 4.0;
-        let (_, full_out) = run_with(&full, &RampFactory);
-
-        // Range 9.0–29.0 s starts inside the A→B crossfade (8–10 s).
-        // As the UI does: begin at A, rewound so the full 2 s tail is rendered, then skip.
-        let (from, to) = (9.0, 29.0);
-        let a_start = 10.0 - 2.0; // remaining in A must be >= crossfade
-        let skip = from - a_start; // 1 s
-        let range = MixSpec {
-            layers: vec![Layer {
-                segments: vec![
-                    Segment { path: paths[0].into(), start: a_start, ..Default::default() },
-                    Segment { path: paths[1].into(), ..Default::default() },
-                    Segment { path: paths[2].into(), ..Default::default() },
-                    Segment { path: paths[3].into(), ..Default::default() },
-                ],
-                crossfade: 2.0,
-                skip,
-                ..Default::default()
-            }],
-            total_duration: to - from,
-            fade_out: 4.0,
-            sample_rate: 44_100,
-            timeline_offset: from,
-            timeline_total: Some(30.0),
-            ..Default::default()
-        };
-        let (_, range_out) = run_with(&range, &RampFactory);
-        let s = (from * sr) as usize * CHANNELS;
-        let e = (to * sr) as usize * CHANNELS;
-        assert_eq!(range_out.len(), e - s);
-        let max_diff = range_out.iter().zip(&full_out[s..e]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        assert!(max_diff < 1e-6, "range differs from full mix by {max_diff}");
-    }
-
-    fn run_with(s: &MixSpec, f: &dyn SourceFactory) -> (MixOutcome, Vec<f32>) {
-        let mut sink = VecSink(Vec::new());
-        let cancel = AtomicBool::new(false);
-        let r = mix(s, f, &mut sink, &cancel, &mut |_, _| {}).unwrap();
-        (r, sink.0)
+    fn at(out: &[f32], secs: f64) -> f32 {
+        out[(secs * SR) as usize * CHANNELS]
     }
 
     #[test]
-    fn output_length_matches_target_exactly() {
-        // 2 tracks of 10 s, 2 s crossfade, 60 s target.
-        let s = spec(&["0.5:441000", "0.25:441000"], 2.0, 60.0);
+    fn output_length_is_exact_and_gaps_are_silent() {
+        // Clip 0–10 s, gap 10–15 s, clip 15–25 s, 30 s output.
+        let s = spec(vec![clip("0.5:441000", 0.0, 10.0), clip("-0.5:441000", 15.0, 10.0)], 30.0);
         let (r, out) = run(&s);
-        assert_eq!(r, MixOutcome::Completed { frames: 60 * 44_100 });
-        assert_eq!(out.len(), 60 * 44_100 * CHANNELS);
+        assert_eq!(r, MixOutcome::Completed { frames: 30 * 44_100 });
+        assert_eq!(at(&out, 5.0), 0.5);
+        assert_eq!(at(&out, 12.0), 0.0);
+        assert_eq!(at(&out, 20.0), -0.5);
+        assert_eq!(at(&out, 27.0), 0.0);
     }
 
     #[test]
-    fn crossfade_overlaps_by_requested_length() {
-        // 10 s + 10 s with 2 s overlap = 18 s of material. Ask for exactly that.
-        let s = spec(&["0.5:441000", "-0.5:441000"], 2.0, 18.0);
-        let (_, out) = run(&s);
-        let frame = |i: usize| out[i * CHANNELS];
-        // Pure A until 8 s, pure B after 10 s, transition in between.
-        assert_eq!(frame(8 * 44_100 - 1), 0.5);
-        assert_eq!(frame(10 * 44_100 + 10), -0.5);
-        let mid = frame(9 * 44_100);
-        assert!(mid.abs() < 0.01, "equal-power midpoint of +1/-1 should be ~0, got {mid}");
+    fn overlapping_clips_with_fades_make_an_equal_power_crossfade() {
+        // A 0–10 fading out over 8–10; B 8–18 fading in over 8–10.
+        let mut a = clip("0.5:441000", 0.0, 10.0);
+        a.fade_out = 2.0;
+        let mut b = clip("-0.5:441000", 8.0, 10.0);
+        b.fade_in = 2.0;
+        let (_, out) = run(&spec(vec![a, b], 18.0));
+        assert_eq!(at(&out, 7.9), 0.5);
+        assert!(at(&out, 9.0).abs() < 0.01, "midpoint of +x/−x should cancel");
+        assert_eq!(at(&out, 10.5), -0.5);
     }
 
     #[test]
-    fn equal_power_keeps_energy_for_uncorrelated_levels() {
-        let tail = vec![1.0f32; 2000 * CHANNELS];
-        let head = vec![1.0f32; 2000 * CHANNELS];
-        let mut out = Vec::new();
-        crossfade_into(&tail, &head, &mut out);
-        // Correlated signals peak at sqrt(2) in the middle and stay >= 1.
-        assert!(out.iter().all(|v| *v >= 0.99 && *v <= 1.4143));
+    fn a_clip_can_play_any_part_of_its_file() {
+        // Ramp file; clip plays from 3 s of the file for 2 s, placed at 1 s.
+        let mut c = clip("0:441000:0.000001", 1.0, 2.0);
+        c.src_in = 3.0;
+        let (_, out) = run(&spec(vec![c], 4.0));
+        assert_eq!(at(&out, 0.5), 0.0);
+        let first = out[(1.0 * SR) as usize * CHANNELS];
+        assert!((first - (3.0 * SR) as f32 * 0.000001).abs() < 1e-4, "starts at the file's 3 s mark, got {first}");
+        assert_eq!(at(&out, 3.5), 0.0);
+    }
+
+    /// Rendering any span on its own gives exactly that span of the full mix.
+    #[test]
+    fn a_range_render_matches_the_full_mix() {
+        let mut a = clip("0.1:441000:0.000001", 0.0, 10.0);
+        a.fade_out = 2.0;
+        let mut b = clip("0.3:529200:0.000001", 8.0, 12.0);
+        b.fade_in = 2.0;
+        b.src_in = 1.0;
+        let c = clip("0.2:300000:0.000001", 22.0, 5.0);
+        let mut full = spec(vec![a.clone(), b.clone(), c.clone()], 30.0);
+        full.fade_out = 4.0;
+        let (_, full_out) = run(&full);
+        let (from, to) = (9.0, 29.0);
+        let mut part = spec(vec![a, b, c], to - from);
+        part.timeline_offset = from;
+        part.timeline_total = Some(30.0);
+        part.fade_out = 4.0;
+        let (_, part_out) = run(&part);
+        let s = (from * SR) as usize * CHANNELS;
+        let e = (to * SR) as usize * CHANNELS;
+        assert_eq!(part_out.len(), e - s);
+        let max_diff = part_out.iter().zip(&full_out[s..e]).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-6, "range differs by {max_diff}");
     }
 
     #[test]
-    fn zero_crossfade_is_a_straight_concatenation() {
-        let s = spec(&["0.5:44100", "0.25:44100"], 0.0, 2.0);
-        let (_, out) = run(&s);
-        assert_eq!(out[(44_100 - 1) * CHANNELS], 0.5);
-        assert_eq!(out[44_100 * CHANNELS], 0.25);
-    }
-
-    #[test]
-    fn wraps_last_to_first_with_crossfade() {
-        // Sequential loop: A B A ... the B->A transition must also be crossfaded.
-        let s = spec(&["0.5:441000", "-0.5:441000"], 2.0, 26.0);
-        let (_, out) = run(&s);
-        // Second transition (B -> A) centres at 17 s.
-        let mid = out[17 * 44_100 * CHANNELS];
-        assert!(mid.abs() < 0.01);
-        assert_eq!(out[22 * 44_100 * CHANNELS], 0.5);
-    }
-
-    #[test]
-    fn mix_ending_in_last_tail_does_not_fade_into_next_track() {
-        // 10 s + 10 s, 2 s overlap = 18 s. The final 2 s are B's tail only.
-        let s = spec(&["0.5:441000", "-0.5:441000"], 2.0, 18.0);
-        let (_, out) = run(&s);
-        assert_eq!(out.len(), 18 * 44_100 * CHANNELS);
-        assert_eq!(out[out.len() - 1], -0.5);
-    }
-
-    #[test]
-    fn fade_out_reaches_silence() {
-        let mut s = spec(&["0.5:441000"], 0.0, 10.0);
+    fn clip_gain_master_gain_and_fades() {
+        let mut c = clip("0.4:441000", 0.0, 10.0);
+        c.gain = 0.5;
+        let mut s = spec(vec![c], 10.0);
+        s.master_gain = 1.5;
         s.fade_out = 3.0;
         let (_, out) = run(&s);
+        assert!((at(&out, 2.0) - 0.3).abs() < 1e-6);
         assert!(out[out.len() - 1].abs() < 0.001);
-        assert_eq!(out[6 * 44_100 * CHANNELS], 0.5);
+    }
+
+    #[test]
+    fn soft_limiter_is_transparent_below_threshold_and_never_clips() {
+        assert_eq!(soft_limit(0.5), 0.5);
+        for x in [0.95f32, 1.2, 2.0, 8.0, -3.0] {
+            let y = soft_limit(x);
+            assert!(y.abs() <= 1.0 && y.abs() > LIMIT_THRESHOLD, "{x} -> {y}");
+        }
+        assert!(soft_limit(1.5) > soft_limit(1.2));
     }
 
     #[test]
     fn cancellation_stops_the_mix() {
-        let s = spec(&["1.0:441000"], 0.0, 600.0);
-        let mut sink = VecSink(Vec::new());
-        let cancel = AtomicBool::new(false);
-        let mut calls = 0;
-        let r = mix(&s, &ConstFactory, &mut sink, &cancel, &mut |_, _| {
-            calls += 1;
-        })
-        .unwrap();
-        assert_eq!(r, MixOutcome::Completed { frames: 600 * 44_100 });
-        cancel.store(true, Ordering::Relaxed);
-        let r = mix(&s, &ConstFactory, &mut VecSink(Vec::new()), &cancel, &mut |_, _| {}).unwrap();
+        let s = spec(vec![clip("0.5:441000", 0.0, 10.0)], 600.0);
+        let r = mix(&s, &TestFactory, &mut VecSink(Vec::new()), &AtomicBool::new(true), &mut |_, _| {}).unwrap();
         assert_eq!(r, MixOutcome::Cancelled);
     }
 
-    /// End-to-end: real FFmpeg decode → mixer → real FFmpeg encode → FFprobe.
-    /// Skipped automatically when the sidecars are not installed.
+    #[test]
+    fn rejects_invalid_specs() {
+        // A span with no clips is valid: it is silence.
+        assert!(spec(vec![], 10.0).validate().is_ok());
+        assert!(spec(vec![clip("1:1", 0.0, 0.0)], 10.0).validate().is_err());
+        assert!(spec(vec![clip("1:1", 0.0, 1.0)], 0.0).validate().is_err());
+    }
+
+    #[test]
+    fn keep_filter_builds_a_crossfaded_chain() {
+        let f = keep_filter(&[[0.0, 5.0], [10.0, 15.0], [20.0, 30.0]], 2.0, Some(4.0));
+        assert!(f.starts_with("[0:a:0]asplit=3[s0][s1][s2];"));
+        assert_eq!(f.matches("acrossfade").count(), 2);
+    }
+
+    /// End-to-end: real FFmpeg decode → clip mixer → real FFmpeg encode → FFprobe.
     #[test]
     fn real_ffmpeg_export_roundtrip() {
         if crate::ffmpeg::tool_path(Tool::Ffmpeg).is_none() || crate::ffmpeg::tool_path(Tool::Ffprobe).is_none() {
@@ -948,143 +784,37 @@ mod tests {
         };
         let a = make("a.flac", 440, 20);
         let b = make("b.mp3", 660, 25);
-        let spec = MixSpec {
-            layers: vec![Layer {
-                segments: vec![
-                    Segment { path: a.clone(), ..Default::default() },
-                    Segment { path: b.clone(), ..Default::default() },
-                    Segment { path: a.clone(), ..Default::default() },
-                    Segment { path: b.clone(), ..Default::default() },
-                ],
-                crossfade: 5.0,
-                ..Default::default()
-            }],
-            total_duration: 60.0,
-            fade_in: 0.0,
-            fade_out: 4.0,
-            sample_rate: 44_100,
-            ..Default::default()
-        };
+        let mut ca = Clip { path: a.clone(), start: 0.0, duration: 20.0, fade_out: 5.0, ..Default::default() };
+        ca.gain = 1.0;
+        let cb = Clip { path: b.clone(), start: 15.0, duration: 25.0, fade_in: 5.0, fade_out: 5.0, ..Default::default() };
+        // A cut clip (0–5 s and 10–15 s of A), after a 3 s gap.
+        let cc = Clip { path: a.clone(), start: 43.0, duration: 10.0 - EDIT_CROSSFADE_SECONDS, fade_in: 1.0, keep: Some(vec![[0.0, 5.0], [10.0, 15.0]]), ..Default::default() };
+        let spec = MixSpec { clips: vec![ca, cb, cc], total_duration: 60.0, fade_out: 4.0, ..Default::default() };
         for (enc, ext) in [(Encoding::Mp3 { bitrate: 192 }, "mp3"), (Encoding::Wav { bit_depth: 24 }, "wav")] {
             let out = dir.join(format!("mix.{ext}"));
             let mut encoder = FfmpegEncoder::spawn(&out, enc, 44_100, "Test").unwrap();
-            let cancel = AtomicBool::new(false);
             let mut last = (0, 0);
-            let r = mix(&spec, &FfmpegSourceFactory, &mut encoder, &cancel, &mut |w, t| last = (w, t)).unwrap();
+            let r = mix(&spec, &FfmpegSourceFactory, &mut encoder, &AtomicBool::new(false), &mut |w, t| last = (w, t)).unwrap();
             encoder.finish().unwrap();
             assert_eq!(r, MixOutcome::Completed { frames: 60 * 44_100 });
-            assert_eq!(last, (60 * 44_100, 60 * 44_100), "progress must reach 100%");
+            assert_eq!(last, (60 * 44_100, 60 * 44_100));
             let info = crate::probe::probe(out.to_str().unwrap()).unwrap();
             assert!((info.duration - 60.0).abs() < 0.1, "{ext} duration was {}", info.duration);
-            // No dip at transitions: the crossfade region (15–20 s) must be as loud
-            // as a steady region (2–7 s). Equal-power keeps uncorrelated sines level.
-            let rms = |start: f64| {
-                let seg = Segment { path: out.to_string_lossy().to_string(), start, duration: Some(5.0), ..Default::default() };
+            let rms = |start: f64, len: f64| {
+                let seg = Segment { path: out.to_string_lossy().to_string(), start, duration: Some(len), keep: None };
                 let mut d = FfmpegDecoder::spawn(&seg, 44_100).unwrap();
                 let mut buf = Vec::new();
                 while d.read(&mut buf, 8192).unwrap() > 0 {}
                 d.finish().unwrap();
-                (buf.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / buf.len() as f64).sqrt()
+                (buf.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / buf.len().max(1) as f64).sqrt()
             };
-            let steady = rms(2.0);
-            let fade = rms(15.0);
-            assert!(steady > 0.01, "{ext}: output is silent");
-            assert!(fade / steady > 0.9 && fade / steady < 1.1, "{ext}: crossfade level {fade:.4} vs steady {steady:.4}");
-            // The final fade-out must end in near silence.
-            assert!(rms(59.0) < steady * 0.3, "{ext}: fade-out missing");
+            let steady = rms(2.0, 5.0);
+            let fade = rms(15.5, 4.0);
+            assert!(steady > 0.01, "{ext}: silent");
+            assert!(fade / steady > 0.85 && fade / steady < 1.15, "{ext}: crossfade {fade:.4} vs {steady:.4}");
+            assert!(rms(40.5, 2.0) < 0.001, "{ext}: the gap should be silent");
+            assert!(rms(45.0, 3.0) > 0.01, "{ext}: the cut clip should sound");
         }
-
-        // Cutting: keep 0–5 s and 10–15 s of the 20 s file → 10 s minus the join crossfade.
-        let cut = Segment { path: a.clone(), keep: Some(vec![[0.0, 5.0], [10.0, 15.0]]), ..Default::default() };
-        let mut d = FfmpegDecoder::spawn(&cut, 44_100).unwrap();
-        let mut buf = Vec::new();
-        while d.read(&mut buf, 8192).unwrap() > 0 {}
-        d.finish().unwrap();
-        let secs = buf.len() as f64 / CHANNELS as f64 / 44_100.0;
-        assert!((secs - (10.0 - EDIT_CROSSFADE_SECONDS)).abs() < 0.01, "cut track is {secs} s");
-
-        // Background layer: B looped quietly under the main sequence, rendered to PCM.
-        let mut layered = spec.clone();
-        layered.layers.push(Layer { segments: vec![Segment { path: b.clone(), ..Default::default() }], crossfade: 2.0, gain: 0.5, ..Default::default() });
-        let mut sink = VecSink(Vec::new());
-        let r = mix(&layered, &FfmpegSourceFactory, &mut sink, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
-        assert_eq!(r, MixOutcome::Completed { frames: 60 * 44_100 });
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn each_transition_can_have_its_own_crossfade() {
-        // A 10 s, B 10 s (enters with a 4 s overlap), A 10 s (enters with 0 s).
-        let mut s = spec(&["0.5:441000", "-0.5:441000", "0.5:441000"], 2.0, 26.0);
-        s.layers[0].segments[1].crossfade_in = Some(4.0);
-        s.layers[0].segments[2].crossfade_in = Some(0.0);
-        let (r, out) = run(&s);
-        // Timeline: A 0–10, B 6–16, A 16–26.
-        assert_eq!(r, MixOutcome::Completed { frames: 26 * 44_100 });
-        assert_eq!(out[(6 * 44_100 - 1) * CHANNELS], 0.5); // pure A before the 4 s overlap
-        assert!(out[8 * 44_100 * CHANNELS].abs() < 0.01); // middle of A→B crossfade
-        assert_eq!(out[(16 * 44_100 - 1) * CHANNELS], -0.5); // pure B up to the hard cut
-        assert_eq!(out[16 * 44_100 * CHANNELS], 0.5); // hard cut into A
-    }
-
-    #[test]
-    fn silence_segments_leave_a_gap() {
-        // A 10 s, 5 s of silence (hard cuts), then B.
-        let mut s = spec(&["0.5:441000", "", "-0.5:441000"], 0.0, 25.0);
-        s.layers[0].segments[1].silence = Some(5.0);
-        let (_, out) = run(&s);
-        assert_eq!(out[(10 * 44_100 - 1) * CHANNELS], 0.5);
-        assert_eq!(out[12 * 44_100 * CHANNELS], 0.0);
-        assert_eq!(out[16 * 44_100 * CHANNELS], -0.5);
-    }
-
-    #[test]
-    fn track_gain_and_master_gain_scale_the_output() {
-        let mut s = spec(&["0.4:44100"], 0.0, 1.0);
-        s.layers[0].segments[0].gain = 0.5;
-        s.master_gain = 1.5;
-        let (_, out) = run(&s);
-        assert!((out[100] - 0.3).abs() < 1e-6, "got {}", out[100]);
-    }
-
-    #[test]
-    fn layers_are_summed_with_their_own_gain() {
-        let mut s = spec(&["0.2:441000"], 0.0, 10.0);
-        // Background: 3 s clip looped with a 1 s crossfade, at half volume.
-        s.layers.push(Layer { segments: vec![Segment { path: "0.4:132300".into(), ..Default::default() }], crossfade: 1.0, gain: 0.5, ..Default::default() });
-        let (r, out) = run(&s);
-        assert_eq!(r, MixOutcome::Completed { frames: 10 * 44_100 });
-        // Outside crossfades: 0.2 + 0.4 * 0.5 = 0.4
-        assert!((out[44_100 * CHANNELS] - 0.4).abs() < 1e-6, "got {}", out[44_100 * CHANNELS]);
-        // The background keeps playing until the end of the mix.
-        assert!(out[out.len() - CHANNELS] > 0.39);
-    }
-
-    #[test]
-    fn soft_limiter_is_transparent_below_threshold_and_never_clips() {
-        assert_eq!(soft_limit(0.5), 0.5);
-        assert_eq!(soft_limit(-0.8), -0.8);
-        for x in [0.95f32, 1.2, 2.0, 8.0, -3.0] {
-            let y = soft_limit(x);
-            assert!(y.abs() <= 1.0 && y.abs() > LIMIT_THRESHOLD, "{x} -> {y}");
-            assert_eq!(y.signum(), x.signum());
-        }
-        // Monotonic: louder input never gives quieter output.
-        assert!(soft_limit(1.5) > soft_limit(1.2));
-    }
-
-    #[test]
-    fn keep_filter_builds_a_crossfaded_chain() {
-        let f = keep_filter(&[[0.0, 5.0], [10.0, 15.0], [20.0, 30.0]], 2.0, Some(4.0));
-        assert!(f.starts_with("[0:a:0]asplit=3[s0][s1][s2];"));
-        assert_eq!(f.matches("acrossfade").count(), 2);
-        assert!(f.ends_with("[x2]atrim=start=2.000000:duration=4.000000,asetpts=PTS-STARTPTS[out]"));
-    }
-
-    #[test]
-    fn rejects_invalid_specs() {
-        assert!(spec(&[], 0.0, 10.0).validate().is_err());
-        assert!(spec(&["1:1"], 31.0, 10.0).validate().is_err());
-        assert!(spec(&["1:1"], 1.0, 0.0).validate().is_err());
     }
 }

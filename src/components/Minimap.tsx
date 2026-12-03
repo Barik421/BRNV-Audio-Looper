@@ -1,6 +1,7 @@
 import { useEffect, useRef, type PointerEvent } from "react";
 import { trackColor, withAlpha } from "../lib/colors";
-import type { Arrangement, ReadyTrack } from "../lib/types";
+import { clipEnd, type Timeline } from "../lib/timeline";
+import type { ReadyTrack } from "../lib/types";
 
 const H = 30;
 
@@ -9,7 +10,8 @@ const H = 30;
  * timeline; click anywhere else to jump there (moves the playhead too).
  */
 export function Minimap({
-  arrangement,
+  timeline,
+  total,
   tracksById,
   viewStart,
   viewEnd,
@@ -19,7 +21,8 @@ export function Minimap({
   onPan,
   onSeek,
 }: {
-  arrangement: Arrangement;
+  timeline: Timeline;
+  total: number;
   tracksById: Map<string, ReadyTrack>;
   /** Visible part of the timeline, seconds. */
   viewStart: number;
@@ -33,7 +36,6 @@ export function Minimap({
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ grabOffset: number } | null>(null);
-  const total = arrangement.totalDuration;
   const zoomed = viewEnd - viewStart < total - 0.5;
 
   useEffect(() => {
@@ -49,14 +51,15 @@ export function Minimap({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, H);
       const X = (t: number) => (t / total) * w;
-      for (const it of arrangement.items) {
-        if (it.start >= total) break;
-        const t = tracksById.get(it.trackId);
+      const rowH = Math.max(2, (H - 6) / timeline.lanes);
+      for (const c of timeline.clips) {
+        if (c.start >= total) continue;
+        const t = tracksById.get(c.trackId);
         if (!t) continue;
-        const x = X(it.start);
-        const x2 = X(Math.min(it.end, total));
+        const x = X(c.start);
+        const x2 = X(Math.min(clipEnd(c), total));
         ctx.fillStyle = withAlpha(trackColor(t.colorIndex), 0.75);
-        ctx.fillRect(x, it.index % 2 ? 16 : 5, Math.max(1, x2 - x - 0.5), 9);
+        ctx.fillRect(x, 3 + c.lane * rowH, Math.max(1, x2 - x - 0.5), Math.max(1.5, rowH - 1.5));
       }
       if (range) {
         ctx.fillStyle = "rgba(75,157,255,0.18)";
@@ -84,7 +87,7 @@ export function Minimap({
     const ro = new ResizeObserver(draw);
     ro.observe(c);
     return () => ro.disconnect();
-  }, [arrangement, tracksById, total, viewStart, viewEnd, zoomed, playhead, range]);
+  }, [timeline, tracksById, total, viewStart, viewEnd, zoomed, playhead, range]);
 
   const timeAt = (clientX: number) => {
     const r = ref.current!.getBoundingClientRect();

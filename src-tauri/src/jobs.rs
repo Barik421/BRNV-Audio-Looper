@@ -70,7 +70,7 @@ fn run_export(app: &AppHandle, req: &ExportRequest, cancel: &AtomicBool) -> Resu
     if !folder.is_dir() {
         return Err("The destination folder no longer exists. Choose another folder.".into());
     }
-    for seg in req.mix.layers.iter().flat_map(|l| &l.segments).filter(|s| s.silence.is_none()) {
+    for seg in &req.mix.clips {
         if !Path::new(&seg.path).is_file() {
             return Err(format!("“{}” was moved or deleted. Remove it from the library or re-import it.", mixer::file_name(&seg.path)));
         }
@@ -258,11 +258,13 @@ mod tests {
         assert_eq!(mp3, Encoding::Mp3 { bitrate: 320 });
 
         let req: ExportRequest = serde_json::from_str(
-            r#"{"jobId":"j","mix":{"layers":[{"segments":[{"path":"a.mp3"},{"path":"b.mp3","start":1.5,"duration":null}],"crossfade":10}],"totalDuration":3600,"fadeIn":0,"fadeOut":10,"sampleRate":44100},"encoding":{"kind":"wav","bitDepth":16},"folder":"D:/x","fileName":"Mix"}"#,
+            r#"{"jobId":"j","mix":{"clips":[{"path":"a.mp3","start":0,"duration":180},{"path":"b.mp3","start":175,"srcIn":1.5,"duration":200,"fadeIn":5,"keep":[[0,30],[40,200]]}],"totalDuration":3600,"fadeIn":0,"fadeOut":10,"sampleRate":44100},"encoding":{"kind":"wav","bitDepth":16},"folder":"D:/x","fileName":"Mix"}"#,
         )
         .unwrap();
-        assert_eq!(req.mix.layers[0].segments[1].start, 1.5);
-        assert_eq!(req.mix.layers[0].segments[1].gain, 1.0);
+        assert_eq!(req.mix.clips[1].src_in, 1.5);
+        assert_eq!(req.mix.clips[1].fade_in, 5.0);
+        assert_eq!(req.mix.clips[1].gain, 1.0);
+        assert_eq!(req.mix.clips[1].keep.as_ref().unwrap()[1], [40.0, 200.0]);
         assert_eq!(req.mix.master_gain, 1.0);
         assert_eq!(req.mix.fade_out, 10.0);
     }

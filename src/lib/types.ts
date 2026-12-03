@@ -38,17 +38,6 @@ export interface ReadyTrack extends Track {
   info: AudioInfo;
 }
 
-/** One play in a hand-edited order, with optional per-play changes. */
-export interface OrderEntry {
-  trackId: string;
-  /** Kept parts of the file for this play only (cut on the timeline). */
-  keep?: [number, number][] | null;
-  /** Crossfade with the previous play, seconds (dragged on the timeline). */
-  xfIn?: number | null;
-  /** For a silence gap (trackId = SILENCE_ID): its length, seconds. */
-  silence?: number;
-}
-
 export interface ArrangementItem {
   /** Position in the arrangement. */
   index: number;
@@ -63,10 +52,6 @@ export interface ArrangementItem {
   keep?: [number, number][] | null;
   /** Overlap with the previous play, seconds. */
   xfIn: number;
-  /** Per-play changes from the edited order, carried through edits. */
-  override?: { keep?: [number, number][] | null; xfIn?: number | null };
-  /** True for a silence gap. */
-  silence?: boolean;
 }
 
 export interface Transition {
@@ -89,30 +74,24 @@ export interface Arrangement {
 
 export type ExportFormat = "mp3" | "wav";
 
-export interface Segment {
+/** One clip for the engine: a part of a file placed on the mix timeline. */
+export interface ClipSpec {
   path: string;
-  start?: number;
-  duration?: number | null;
+  /** Timeline position, seconds. */
+  start: number;
+  /** Position in the (edited) file where the clip begins. */
+  srcIn: number;
+  duration: number;
   /** Linear gain. */
-  gain?: number;
-  keep?: [number, number][] | null;
-  /** Overlap with the previous segment, seconds (per transition). */
-  crossfadeIn?: number;
-  /** A gap of silence instead of a file. */
-  silence?: number;
-}
-
-export interface Layer {
-  segments: Segment[];
-  crossfade: number;
-  /** Seconds of this layer to drop at the start (range starting mid-crossfade). */
-  skip?: number;
-  gain?: number;
+  gain: number;
+  fadeIn: number;
+  fadeOut: number;
+  keep: [number, number][] | null;
 }
 
 export interface MixSpec {
-  /** Layer 0 is the main sequence; others play underneath it. */
-  layers: Layer[];
+  /** Clips that touch the rendered span; gaps between them are silence. */
+  clips: ClipSpec[];
   totalDuration: number;
   fadeIn?: number;
   fadeOut?: number;

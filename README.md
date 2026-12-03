@@ -18,10 +18,10 @@ with no accounts and no servers.
 - Timeline arrangement with a ruler, the real crossfade gain curves drawn over the waveforms, zoom (Ctrl + scroll) and horizontal scrolling.
 - **Play the whole mix** (Space) from any point. Playback streams in chunks rendered by the export engine, so you hear exactly what will be in the file. Includes a playhead, click-to-jump and a **minimap** of the whole project for fast navigation.
 - **Render area:** drag on the ruler, or press I and O at the playhead, to export only part of the mix.
-- **Editable play order:** drag rows to move them, × to remove a play. Reset returns to the selected mode.
+- **Clip timeline, like an audio editor:** the generated mix becomes clips on lanes. Drag clips (also to another lane), split them with S or right-click, trim their edges, fade them with the handles on top. Empty space is silence, so deleting a clip or a selected part leaves a gap. Overlapping clips crossfade automatically. Lanes can be added and deleted. Reset returns to the selected mode; Ctrl+Z undoes edits.
 - **Ctrl+V** imports files copied in File Explorer, or paths copied with Copy as path.
 - **Resizable and collapsible panels** in the style of Premiere. The layout is remembered.
-- The mix length can be **typed straight into TOTAL** (90, 45:00, 1:30:00, 2h, 90 хв), and the crossfade can be changed by **dragging the edge** of a transition on the timeline.
+- The mix length can be **typed straight into TOTAL** (90, 45:00, 1:30:00, 2h, 90 хв).
 - **8 interface languages:** Ukrainian, English, Polish, German, Spanish, French, Portuguese and Italian. The language follows Windows and can be changed in Settings. Shortcuts work in any keyboard layout.
 - **Map-style zoom:** the wheel, two-finger scroll or a pinch zooms at the cursor; a sideways swipe or Shift + wheel moves. **F** expands the mix to the whole window, **F11** switches to full screen.
 - **Fade-in and fade-out handles** directly on the timeline.
@@ -61,7 +61,7 @@ React UI ──invoke──▶ Rust commands ──spawn──▶ ffprobe   (met
                                    ──pipe───▶ ffmpeg    (encode MP3/WAV)
 ```
 
-- `src/lib/arrangement.ts` builds the play order and timeline. The order is reproducible from a seed, and Reshuffle generates a new seed. The exact segment list is sent to Rust, so the export always matches what is shown.
+- `src/lib/arrangement.ts` builds the play order and timeline. The order is reproducible from a seed, and Reshuffle generates a new seed. `src/lib/timeline.ts` turns it into clips and holds the editing operations. The exact clip list is sent to Rust (`mixer.rs` mixes free clips: gaps are silence), so the export always matches what is shown.
 - `src-tauri/src/mixer.rs` is a streaming mixer. Memory use is bounded by the crossfade length, whatever the mix duration. Progress is the number of frames actually written to the encoder.
 - `src-tauri/src/jobs.rs` handles exports and previews. The output goes to `name.mp3.part` and is renamed only after it completes. On cancellation or error the partial file is deleted.
 - `src/lib/entitlements.ts` is the single place for feature limits. Everything is free today; a future paid tier changes only this file.

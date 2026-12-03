@@ -60,3 +60,16 @@
 
 .export-bar__actions { display: flex; flex: none; align-items: center; gap: var(--s-1); }
 .export-bar__cta { min-width: 168px; }
+
+/* The export block sits at the bottom of the settings column. */
+.workspace__settings { flex-direction: column; min-height: 0; }
+.workspace__settings > :first-child { flex: 1; min-height: 0; }
+.export-bar { flex-direction: column; align-items: stretch; gap: 10px; min-height: 0; padding: 12px var(--s-2); }
+.export-bar__status { flex: none; align-items: flex-start; }
+.export-bar__summary { white-space: normal; line-height: 1.4; color: var(--text-2); font-size: var(--fs-small); font-weight: 400; }
+.export-bar__sub { flex-wrap: wrap; white-space: normal; row-gap: 2px; }
+.export-bar__actions { flex-wrap: wrap; justify-content: flex-end; }
+.export-bar__cta { flex: 1; min-width: 0; }
+.export-bar--running .export-bar__actions { justify-content: stretch; }
+.export-bar--running .export-bar__actions > * { flex: 1; }
+.export-bar--compact { align-items: center; gap: 6px; padding: 10px 4px; }

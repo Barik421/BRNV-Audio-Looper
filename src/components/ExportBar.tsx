@@ -2,11 +2,13 @@ import { AlertCircle, CheckCircle2, Download, FolderOpen, Play, X, XCircle } fro
 import { useEffect, useState } from "react";
 import { formatBytes, formatDuration, formatElapsed } from "../lib/format";
 import type { ExportState } from "../state/useExport";
-import { Button } from "./ui";
+import { Button, Tooltip } from "./ui";
 import { useI18n } from "../i18n";
 import "./ExportBar.css";
 
 interface Props {
+  /** Narrow form for the collapsed settings rail. */
+  compact?: boolean;
   state: ExportState;
   summary: string;
   blocker: string | null;
@@ -18,8 +20,27 @@ interface Props {
   onPlayResult: (path: string) => void;
 }
 
-export function ExportBar({ state, summary, blocker, totalDuration, onExport, onCancel, onDismiss, onOpenFolder, onPlayResult }: Props) {
+export function ExportBar({ compact, state, summary, blocker, totalDuration, onExport, onCancel, onDismiss, onOpenFolder, onPlayResult }: Props) {
   const { t, tb } = useI18n();
+  if (compact) {
+    const pct = state.phase === "running" ? Math.floor(state.progress * 100) : 0;
+    return (
+      <footer className="export-bar export-bar--compact" aria-live="polite">
+        {state.phase === "running" ? (
+          <>
+            <span className="export-bar__pct tnum">{pct}%</span>
+            <Tooltip content={t("bar.cancel")} side="top">
+              <Button variant="danger" size="sm" icon={<X size={14} />} aria-label={t("bar.cancel")} onClick={onCancel} disabled={state.cancelling} />
+            </Tooltip>
+          </>
+        ) : (
+          <Tooltip content={blocker ?? `${t("bar.export")} · ${summary}`} side="top">
+            <Button variant="primary" icon={<Download size={16} />} aria-label={t("bar.export")} onClick={onExport} disabled={!!blocker} />
+          </Tooltip>
+        )}
+      </footer>
+    );
+  }
   return (
     <footer className={`export-bar export-bar--${state.phase}`} aria-live="polite">
       {state.phase === "running" ? (
