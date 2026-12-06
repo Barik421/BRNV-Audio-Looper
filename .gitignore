@@ -8,3 +8,7 @@ src-tauri/binaries/*.exe
 .vscode/*
 !.vscode/extensions.json
 .DS_Store
+
+# MSIX test certificate (local only)
+msix/.devcert.pfx
+msix/winapp.yaml
