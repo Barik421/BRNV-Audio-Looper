@@ -428,3 +428,7 @@
 @media (prefers-reduced-motion: reduce) {
   .transport__play.is-playing::after, .eq.is-on i, .sel-actions, .range-chip, .ctx-menu, .transition-bar__info { animation: none; }
 }
+
+.sequence__body.is-dragging .sequence__row { cursor: grabbing; }
+.sequence__body.is-dragging .sequence__row:not(.is-lifted) { pointer-events: none; }
+.sequence__body.is-settling .sequence__row { transition: none; }

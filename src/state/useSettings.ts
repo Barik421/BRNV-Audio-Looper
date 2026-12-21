@@ -24,6 +24,10 @@ export interface Settings {
   matchLoudness: boolean;
   sampleRate: 44100 | 48000;
   language: LanguageSetting;
+  /** Save the project automatically (to its file, or to an internal autosave). */
+  autosave: boolean;
+  /** Open the last project when the app starts. */
+  reopenLast: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -42,6 +46,8 @@ export const DEFAULT_SETTINGS: Settings = {
   matchLoudness: false,
   sampleRate: 44100,
   language: "system",
+  autosave: true,
+  reopenLast: true,
 };
 
 const KEY = "brnv.audio-looper.settings.v1";

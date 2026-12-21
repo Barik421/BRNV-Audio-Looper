@@ -17,6 +17,12 @@ export const api = {
   /** Interleaved stereo f32 PCM for a span of the mix. */
   renderPcm: (mix: MixSpec) => invoke<ArrayBuffer>("render_pcm", { mix }),
   clipboardPaths: () => invoke<string[]>("clipboard_paths"),
+  readProject: (path: string) => invoke<string>("read_project", { path }),
+  writeProject: (path: string, contents: string) => invoke<void>("write_project", { path, contents }),
+  autosavePath: () => invoke<string>("autosave_path"),
+  startupProject: () => invoke<string | null>("startup_project"),
+  cliExecutable: () => invoke<string>("cli_executable"),
+  collectAudioInputs: (paths: string[]) => invoke<string[]>("collect_audio_inputs", { paths }),
 };
 
 export const SUPPORTED_EXTENSIONS = ["mp3", "wav", "flac", "m4a", "ogg"] as const;

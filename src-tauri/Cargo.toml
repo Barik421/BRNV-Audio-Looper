@@ -1,6 +1,6 @@
 [package]
 name = "brnv-audio-looper"
-version = "0.3.5"
+version = "0.3.10"
 description = "BRNV Audio Looper"
 authors = ["BRNV"]
 edition = "2021"

@@ -41,6 +41,14 @@
       "nsis"
     ],
     "category": "Music",
+    "fileAssociations": [
+      {
+        "ext": ["brnvproj"],
+        "name": "BRNV Audio Looper project",
+        "description": "BRNV Audio Looper project",
+        "role": "Editor"
+      }
+    ],
     "shortDescription": "Build long, seamless audio mixes with crossfades.",
     "longDescription": "BRNV Audio Looper turns a few audio tracks into a long continuous mix with smooth equal-power crossfades. Works fully offline.",
     "copyright": "© 2026 BRNV",

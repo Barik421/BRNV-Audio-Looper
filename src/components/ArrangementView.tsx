@@ -4,7 +4,7 @@ import { useI18n } from "../i18n";
 import { trackColor, withAlpha } from "../lib/colors";
 import { formatDuration, formatLongDuration, parseDurationInput } from "../lib/format";
 import { editedToFile, trackDuration } from "../lib/arrangement";
-import { addLane, clipEnd, clipsInOrder, deleteClip, deleteLane, effectiveFades, moveClip, overlaps as findOverlaps, rippleMove, rippleSet, setClipFade, snapTime, splitClip, trimClip, type Clip, type Overlap, type Timeline } from "../lib/timeline";
+import { addLane, clipEnd, clipsInOrder, deleteClip, deleteLane, effectiveFades, moveClip, overlaps as findOverlaps, reorderClips, rippleMove, rippleSet, setClipFade, snapTime, splitClip, trimClip, type Clip, type Overlap, type Timeline } from "../lib/timeline";
 import type { ReadyTrack } from "../lib/types";
 import type { MixPlayerState } from "../state/useMixPlayer";
 import type { PlayerState } from "../state/usePlayer";
@@ -25,6 +25,7 @@ const LEFT = 8; // timeline left padding, px
 const EDGE_PX = 6; // grab distance for clip edges
 const SNAP_PX = 5;
 const MIN_TOTAL = 60;
+const END_PX = 6; // grab distance of the mix-end handle
 const MAX_TOTAL = 600 * 60;
 
 export type Range = { from: number; to: number };
@@ -77,6 +78,7 @@ type Hit =
   | { kind: "trim"; id: string; edge: "start" | "end" }
   | { kind: "clip"; id: string; overlap: number | null }
   | { kind: "lane"; lane: number; overlap: number | null }
+  | { kind: "end" }
   | { kind: "below" };
 
 type Drag =
@@ -85,7 +87,8 @@ type Drag =
   | { kind: "move"; id: string; grab: number; startX: number; startY: number; moved: boolean; base: Timeline; single: boolean }
   | { kind: "trim"; id: string; edge: "start" | "end"; base: Timeline }
   | { kind: "clipFade"; id: string; which: "in" | "out"; base: Timeline }
-  | { kind: "masterFade"; which: "in" | "out" };
+  | { kind: "masterFade"; which: "in" | "out" }
+  | { kind: "end"; value: number };
 
 type Menu = { x: number; y: number; time: number; lane: number | null; clip: string | null };
 
@@ -114,6 +117,8 @@ export function ArrangementView(props: Props) {
     setDragTlState(v);
   };
   const [label, setLabel] = useState<{ x: number; text: string } | null>(null);
+  // The mix end while its handle is dragged (applied on release).
+  const [dragEnd, setDragEnd] = useState<number | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
 
   const tl = dragTl ?? timeline;
@@ -640,17 +645,26 @@ export function ArrangementView(props: Props) {
     handle(X(fadeIn));
     handle(X(totalDuration - fadeOut));
 
-    const xEnd = X(totalDuration);
+    const endT = dragEnd ?? totalDuration;
+    const xEnd = X(endT);
+    const endActive = dragEnd !== null || hover?.kind === "end";
     if (xEnd <= viewW) {
       ctx.fillStyle = "rgba(12,16,24,0.45)";
       ctx.fillRect(Math.round(xEnd), RULER_H, viewW - xEnd, LANES_BOTTOM - RULER_H);
-      ctx.strokeStyle = "rgba(242,245,250,0.45)";
-      ctx.setLineDash([3, 4]);
+      ctx.strokeStyle = endActive ? "#E3A857" : "rgba(242,245,250,0.45)";
+      if (!endActive) ctx.setLineDash([3, 4]);
+      ctx.lineWidth = endActive ? 2 : 1;
       ctx.beginPath();
       ctx.moveTo(Math.round(xEnd) + 0.5, RULER_H);
       ctx.lineTo(Math.round(xEnd) + 0.5, LANES_BOTTOM);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.lineWidth = 1;
+      // Grip in the ruler: drag it to make the mix shorter or longer.
+      ctx.fillStyle = endActive ? "#E3A857" : "rgba(242,245,250,0.7)";
+      ctx.beginPath();
+      ctx.roundRect(Math.round(xEnd) - 3, 4, 7, RULER_H - 8, 2);
+      ctx.fill();
     }
 
     // Playhead: a glowing line with a round pin in the ruler.
@@ -671,7 +685,7 @@ export function ArrangementView(props: Props) {
       ctx.fill();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tl, fades, ovs, totalDuration, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedClip, selectedO, hoverClip, activeOverlap, playhead, playingTransition, range, fadeIn, fadeOut, LANE_H, CANVAS_H, libDrop]);
+  }, [tl, fades, ovs, totalDuration, pps, scrollLeft, viewW, tracksById, selectedTrackId, selectedClip, selectedO, hoverClip, activeOverlap, playhead, playingTransition, range, fadeIn, fadeOut, LANE_H, CANVAS_H, libDrop, dragEnd, hover]);
 
   // ---------- hit testing ----------
   const overlapAt = (s: number, lane: number | null): number | null => {
@@ -684,7 +698,14 @@ export function ArrangementView(props: Props) {
     }
     return null;
   };
+  /** The end of the mix can be dragged anywhere along its line, unless a clip edge or fade is right there. */
   const hitAt = (x: number, y: number): Hit => {
+    const h = hitAtInner(x, y);
+    const xEnd = LEFT + totalDuration * pps - scrollLeft;
+    if (Math.abs(x - xEnd) <= END_PX && y <= LANES_BOTTOM && (h.kind === "ruler" || h.kind === "lane" || h.kind === "clip")) return { kind: "end" };
+    return h;
+  };
+  const hitAtInner = (x: number, y: number): Hit => {
     const s = timeAtLocal(x);
     const top = RULER_H + PAD_Y;
     if (Math.abs(y - top) <= FADE_HANDLE + 3) {
@@ -739,6 +760,8 @@ export function ArrangementView(props: Props) {
         return t("arr.clipFadeHandle");
       case "trim":
         return t("arr.trimHandle");
+      case "end":
+        return t("arr.endHandle");
       case "clip": {
         const c = clipById.get(h.id)!;
         return t("arr.hoverClip", { name: nameOf(c.trackId), start: formatDuration(c.start), end: formatDuration(Math.min(clipEnd(c), totalDuration)) });
@@ -765,6 +788,11 @@ export function ArrangementView(props: Props) {
       case "masterFade":
         capture();
         drag.current = { kind: "masterFade", which: h.which };
+        return;
+      case "end":
+        capture();
+        drag.current = { kind: "end", value: totalDuration };
+        setDragEnd(totalDuration);
         return;
       case "ruler":
         capture();
@@ -826,6 +854,16 @@ export function ArrangementView(props: Props) {
         setLabel({ x, text: t(d.which === "in" ? "arr.fadeInDrag" : "arr.fadeOutDrag", { n: v }) });
         return;
       }
+      case "end": {
+        // Not clamped to the current end: the mix can also be made longer.
+        const raw = Math.max(MIN_TOTAL, Math.min(MAX_TOTAL, (x - LEFT + scrollLeft) / pps));
+        const snapped = snapTime(raw, timeline, snapTol, undefined, [playhead]);
+        const v = snapped !== raw ? Math.round(snapped * 10) / 10 : Math.round(raw);
+        d.value = Math.max(MIN_TOTAL, v);
+        setDragEnd(d.value);
+        setLabel({ x, text: formatDuration(d.value) });
+        return;
+      }
       case "clipFade": {
         const c = d.base.clips.find((k) => k.id === d.id);
         if (!c) return;
@@ -882,7 +920,12 @@ export function ArrangementView(props: Props) {
     setLabel(null);
     const pending = dragTlRef.current;
     setDragTl(null);
+    setDragEnd(null);
     if (!d) return;
+    if (d.kind === "end") {
+      if (e && Math.abs(d.value - totalDuration) > 0.05) props.onTotalChange(d.value);
+      return;
+    }
     if (d.kind === "scrub") {
       if (e) props.onScrub("end", timeAtLocal(localPoint(e).x));
       return;
@@ -915,6 +958,10 @@ export function ArrangementView(props: Props) {
     const s = timeAtLocal(x);
     const h = hitAt(x, y);
     if (h.kind === "ruler" || h.kind === "masterFade" || h.kind === "below") return;
+    if (h.kind === "end") {
+      setMenu({ x: e.clientX, y: e.clientY, time: s, lane: null, clip: null });
+      return;
+    }
     const clip = h.kind === "lane" ? null : h.id;
     if (clip) props.onSelectClip(clip);
     setMenu({ x: e.clientX, y: e.clientY, time: s, lane: h.kind === "lane" ? h.lane : (clipById.get(clip!)?.lane ?? null), clip });
@@ -923,11 +970,19 @@ export function ArrangementView(props: Props) {
   const onDoubleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
     const { x, y } = localPoint(e);
     const h = hitAt(x, y);
-    if ((h.kind === "clip" || h.kind === "lane") && h.overlap !== null) props.onPreviewOverlap(ovs[h.overlap]);
+    if (h.kind === "end") fitEndToClips();
+    else if ((h.kind === "clip" || h.kind === "lane") && h.overlap !== null) props.onPreviewOverlap(ovs[h.overlap]);
     else if (h.kind === "clip") {
       const c = clipById.get(h.id);
       if (c) props.onEditTrack(c.trackId);
     }
+  };
+
+  /** Ends the mix where the last clip ends (e.g. after deleting the end). */
+  const lastClipEnd = timeline.clips.length ? Math.max(...timeline.clips.map(clipEnd)) : 0;
+  const canFitEnd = lastClipEnd >= MIN_TOTAL && Math.abs(lastClipEnd - totalDuration) > 0.05;
+  const fitEndToClips = () => {
+    if (canFitEnd) props.onTotalChange(Math.min(MAX_TOTAL, Math.round(lastClipEnd * 10) / 10));
   };
 
   const revealOverlap = (i: number) => {
@@ -950,7 +1005,7 @@ export function ArrangementView(props: Props) {
   const selIndex = sel ? ordered.findIndex((c) => c.id === sel.id) : -1;
   const cursorClass = (() => {
     const k = drag.current?.kind ?? hover?.kind;
-    if (k === "trim" || k === "clipFade" || k === "masterFade") return " is-resize";
+    if (k === "trim" || k === "clipFade" || k === "masterFade" || k === "end") return " is-resize";
     if (k === "move") return " is-grabbing";
     if (k === "clip") return " is-grab";
     return "";
@@ -976,6 +1031,11 @@ export function ArrangementView(props: Props) {
           {range && (
             <MenuItem icon={<Scissors size={13} />} hint="Del" onClick={() => (setMenu(null), props.onDeleteRange())}>
               {t("arr.cutRange")}
+            </MenuItem>
+          )}
+          {canFitEnd && (
+            <MenuItem icon={<MoveHorizontal size={13} />} onClick={() => (setMenu(null), fitEndToClips())}>
+              {t("arr.fitEnd", { time: formatDuration(lastClipEnd) })}
             </MenuItem>
           )}
           <MenuItem icon={<Plus size={13} />} onClick={() => (setMenu(null), props.onChange(addLane(timeline)))}>
@@ -1253,6 +1313,7 @@ export function ArrangementView(props: Props) {
             onSeek={onSeek}
             onSelectClip={props.onSelectClip}
             onDeleteClip={(id) => props.onChange(deleteClip(timeline, id))}
+            onMoveClip={(from, to) => props.onChange(reorderClips(timeline, from, to))}
             onReset={props.onReset}
           />
         </>

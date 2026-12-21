@@ -40,6 +40,8 @@ interface Props {
   onLibDrag: (d: { trackId: string; name: string; clientX: number; clientY: number } | null) => void;
   onLibDrop: (trackId: string, clientX: number, clientY: number) => void;
   onPaste: () => void;
+  /** Removes every track from the library. */
+  onClear: () => void;
   onCollapse: () => void;
 }
 
@@ -63,6 +65,11 @@ export function TrackLibrary(props: Props) {
           <Tooltip content={t("lib.paste")}>
             <Button variant="ghost" size="sm" icon={<ClipboardPaste size={14} />} aria-label={t("lib.pasteShort")} onClick={props.onPaste} disabled={disabled} />
           </Tooltip>
+          {tracks.length > 0 && (
+            <Tooltip content={t("lib.clear")}>
+              <Button variant="ghost" size="sm" icon={<Trash2 size={14} />} aria-label={t("lib.clear")} onClick={props.onClear} disabled={disabled} />
+            </Tooltip>
+          )}
           <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={onAdd} disabled={disabled}>
             {t("lib.add")}
           </Button>
@@ -168,9 +175,14 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
     const max = (tracks.length - 1 - drag.from) * PITCH + ROW / 2;
     setDrag({ ...drag, dy: clamp(e.clientY - startY.current, min, max) });
   };
+  const [settling, setSettling] = useState(false);
   const onHandleUp = () => {
     if (!drag) return;
-    if (target !== drag.from) onMove(drag.from, target);
+    if (target !== drag.from) {
+      setSettling(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => setSettling(false)));
+      onMove(drag.from, target);
+    }
     setDrag(null);
   };
   const onHandleKey = (e: KeyboardEvent<HTMLButtonElement>, id: string, index: number) => {
@@ -183,7 +195,7 @@ function TrackList({ tracks, selectedId, player, onSelect, onRemove, onMove, onP
   };
 
   return (
-    <ol ref={listRef} className={`track-list${drag ? " is-dragging" : ""}`} aria-label={tr("lib.list")}>
+    <ol ref={listRef} className={`track-list${drag ? " is-dragging" : ""}${settling ? " is-settling" : ""}`} aria-label={tr("lib.list")}>
       {tracks.map((t, i) => {
         let offset = 0;
         if (drag) {

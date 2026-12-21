@@ -24,6 +24,29 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
     setTracks((ts) => ts.map((t) => (t.id === id ? { ...t, ...p } : t)));
   }, []);
 
+  /** Reads metadata, then the waveform and loudness, of a track already in the list. Returns an error message if it can't be read. */
+  const analyze = useCallback(
+    async (t: Track): Promise<string | null> => {
+      try {
+        const info = await api.probeAudio(t.path);
+        patchTrack(t.id, { status: "ready", info, fileName: info.fileName });
+        api
+          .waveform(t.path, WAVEFORM_BUCKETS)
+          .then((peaks) => patchTrack(t.id, { peaks }))
+          .catch(() => patchTrack(t.id, { peaks: [] }))
+          // Loudness is measured after the waveform so the timeline appears first.
+          .then(() => api.loudness(t.path))
+          .then((loudness) => patchTrack(t.id, { loudness }))
+          .catch(() => patchTrack(t.id, { loudness: null }));
+        return null;
+      } catch (e) {
+        setTracks((ts) => ts.filter((x) => x.id !== t.id));
+        return errorMessage(e);
+      }
+    },
+    [patchTrack],
+  );
+
   const importPaths = useCallback(
     async (paths: string[]) => {
       const supported = paths.filter(hasSupportedExtension);
@@ -49,28 +72,37 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
       let added = 0;
       await Promise.all(
         fresh.map(async (t) => {
-          try {
-            const info = await api.probeAudio(t.path);
-            patchTrack(t.id, { status: "ready", info, fileName: info.fileName });
-            added++;
-            api
-              .waveform(t.path, WAVEFORM_BUCKETS)
-              .then((peaks) => patchTrack(t.id, { peaks }))
-              .catch(() => patchTrack(t.id, { peaks: [] }))
-              // Loudness is measured after the waveform so the timeline appears first.
-              .then(() => api.loudness(t.path))
-              .then((loudness) => patchTrack(t.id, { loudness }))
-              .catch(() => patchTrack(t.id, { loudness: null }));
-          } catch (e) {
-            setTracks((ts) => ts.filter((x) => x.id !== t.id));
-            notify.error(tr("toast.importFailed"), tb(errorMessage(e)));
-          }
+          const err = await analyze(t);
+          if (err) notify.error(tr("toast.importFailed"), tb(err));
+          else added++;
         }),
       );
       if (added > 0) notify.success(added === 1 ? tr("toast.trackAdded") : tp("toast.tracksAdded", added));
     },
-    [notify, patchTrack, tr, tp, tb],
+    [notify, analyze, tr, tp, tb],
   );
+
+  /** Replaces the library with a project's tracks (same ids, so its timeline still matches). Returns the files that are missing. */
+  const restore = useCallback(
+    async (list: Omit<Track, "status">[]): Promise<string[]> => {
+      const fresh: Track[] = list.map((t) => ({ ...t, status: "loading" }));
+      setTracks(fresh);
+      colorCursor.current = fresh.reduce((m, t) => Math.max(m, t.colorIndex + 1), 0);
+      const missing: string[] = [];
+      await Promise.all(
+        fresh.map(async (t) => {
+          if (await analyze(t)) missing.push(t.fileName);
+        }),
+      );
+      return missing;
+    },
+    [analyze],
+  );
+
+  const clear = useCallback(() => {
+    setTracks([]);
+    colorCursor.current = 0;
+  }, []);
 
   const remove = useCallback((id: string) => setTracks((ts) => ts.filter((t) => t.id !== id)), []);
 
@@ -111,5 +143,5 @@ export function useTracks(notify: Notify, i18n: Pick<I18n, "t" | "tp" | "tb">) {
   const byId = useMemo(() => new Map(ready.map((t) => [t.id, t])), [ready]);
   const loadingCount = tracks.length - ready.length;
 
-  return { tracks, ready, byId, loadingCount, importPaths, remove, move, setGain, setKeep, link, unlink };
+  return { tracks, ready, byId, loadingCount, importPaths, restore, clear, remove, move, setGain, setKeep, link, unlink };
 }

@@ -30,8 +30,11 @@
     background var(--dur-fast) var(--ease),
     border-color var(--dur-fast) var(--ease),
     box-shadow var(--dur) var(--ease);
-  animation: track-in var(--dur-slow) var(--ease);
 }
+/* Only new tracks fade in: reordering moves the elements, which would replay it. */
+.track.is-loading { animation: track-in var(--dur-slow) var(--ease); }
+/* The moment a dragged track is dropped, rows take their new places without sliding. */
+.track-list.is-settling .track { transition: none; }
 @keyframes track-in {
   from { opacity: 0; transform: translateY(4px); }
 }

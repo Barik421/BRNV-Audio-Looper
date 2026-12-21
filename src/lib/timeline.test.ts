@@ -119,3 +119,22 @@ describe("clip timeline", () => {
     expect(spec).toMatchObject({ timelineOffset: 95, totalDuration: 25, timelineTotal: 280 });
   });
 });
+
+import { reorderClips } from "./timeline";
+describe("reorderClips", () => {
+  const c = (id: string, start: number, duration: number, lane: number) => ({ id, trackId: id, lane, start, srcIn: 0, duration, fadeIn: 0, fadeOut: 0 });
+  it("swaps plays and keeps crossfades and lanes in place", () => {
+    const tl = { lanes: 2, clips: [c("a", 0, 100, 0), c("b", 92, 60, 1), c("c", 144, 80, 0)] };
+    const out = reorderClips(tl, 2, 0);
+    const by = Object.fromEntries(out.clips.map((x) => [x.id, x]));
+    expect(by.c).toMatchObject({ start: 0, lane: 0 });
+    expect(by.a).toMatchObject({ start: 72, lane: 1 });
+    expect(by.b).toMatchObject({ start: 164, lane: 0 });
+    expect(reorderClips(tl, 1, 1)).toBe(tl);
+  });
+  it("keeps silence gaps where they were", () => {
+    const tl = { lanes: 1, clips: [c("a", 0, 10, 0), c("b", 15, 10, 0)] };
+    const out = reorderClips(tl, 1, 0);
+    expect(out.clips.find((x) => x.id === "a")!.start).toBe(15);
+  });
+});

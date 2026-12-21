@@ -282,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "brnv-audio-looper"
-version = "0.3.5"
+version = "0.3.10"
 dependencies = [
  "clipboard-win",
  "serde",

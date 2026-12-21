@@ -196,6 +196,9 @@ pub async fn render_preview(app: AppHandle, jobs: State<'_, Jobs>, mix: MixSpec)
         let _ = std::fs::remove_file(&out);
         return Ok(PreviewResult { path: None });
     }
+    // The folder rule in tauri.conf.json is not always honoured on Windows
+    // (path form); allow this exact file so the player can load it.
+    let _ = app.asset_protocol_scope().allow_file(&out);
     Ok(PreviewResult { path: Some(out.to_string_lossy().to_string()) })
 }
 

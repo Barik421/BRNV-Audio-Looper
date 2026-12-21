@@ -45,12 +45,54 @@ with no accounts and no servers.
 | I / O | Start / end of the render area at the playhead |
 | Ctrl+V | Paste audio files from the clipboard |
 | Ctrl+O | Add files |
+| Ctrl+S / Ctrl+Shift+S | Save the project / save it as a new file |
+| Ctrl+Shift+O | Open a project |
+| Ctrl+Shift+N | New project |
 | Ctrl+E | Export |
 | Delete | Remove the selected track |
 | Alt+↑ / Alt+↓ | Move the selected track in the library |
 | Esc | Stop the preview, clear the area or the selection |
 
 Releases and updates (Microsoft Store): [docs/RELEASING.md](docs/RELEASING.md).
+
+## Projects
+
+A project (`.brnvproj`, JSON) keeps the library (file paths, not the audio),
+track edits, the timeline and the mix settings. With **Autosave** on (Settings)
+changes are written as you work; a project that was never saved goes to
+`%APPDATA%\com.brnv.audiolooper\autosave.brnvproj`. **Open the last project at
+startup** reopens it. Double-clicking a `.brnvproj` file opens it.
+
+The end of the mix is a handle on the timeline: drag it, or double-click it to
+end the mix at the last clip (also in the right-click menu).
+
+## Command line
+
+The same executable renders mixes without a window, with the app's engine
+(equal-power crossfades, Smart Shuffle, loudness matching, soft limiter):
+
+Inside the app, the **Command line** button in the header (Ctrl+Shift+K) shows the
+current mix as a command (or `--project` for a saved project, edits included) to
+copy into PowerShell or a script — and takes a command back: paste one (written
+by you or an AI) and press **Apply** to set the tracks and settings it names.
+
+```powershell
+BRNVLooper.exe --input "D:\Music\Loop" --crossfade 8 --gain -1 --out mix.wav
+BRNVLooper.exe -i a.mp3 b.mp3 -o mix.mp3 --mode smart --duration 1h --normalize
+BRNVLooper.exe --project "Night drive.brnvproj" --out night.mp3
+```
+
+`BRNVLooper.exe` is the alias of the Store version; the installer version is
+`brnv-audio-looper.exe` in its install folder. Without `--duration` every track
+plays once (folders in name order). `--help` lists all options. Exit code 0 =
+done, 1 = failed, 2 = wrong arguments; progress goes to stderr, the output path
+to stdout.
+
+```python
+import subprocess
+subprocess.run(["BRNVLooper.exe", "--input", r"D:\Music\Loop", "--crossfade", "8",
+                "--gain", "-1", "--out", "mix.wav", "--quiet"], check=True)
+```
 
 ## How it works
 

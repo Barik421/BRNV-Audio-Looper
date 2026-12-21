@@ -1,3 +1,4 @@
+pub mod cli;
 mod ffmpeg;
 mod jobs;
 mod mixer;
@@ -39,6 +40,76 @@ fn default_export_folder(app: tauri::AppHandle) -> Option<String> {
 #[tauri::command]
 fn folder_exists(path: String) -> bool {
     std::path::Path::new(&path).is_dir()
+}
+
+pub const PROJECT_EXTENSION: &str = "brnvproj";
+
+fn is_project(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(PROJECT_EXTENSION))
+}
+
+#[tauri::command]
+fn read_project(path: String) -> Result<String, String> {
+    let p = std::path::Path::new(&path);
+    if !is_project(p) {
+        return Err("This is not a BRNV Audio Looper project (.brnvproj).".into());
+    }
+    let meta = std::fs::metadata(p).map_err(|_| "The project file could not be found.".to_string())?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err("The project file is too large.".into());
+    }
+    std::fs::read_to_string(p).map_err(|e| format!("Could not read the project: {e}"))
+}
+
+/// Writes a project atomically (a temporary file renamed over the old one),
+/// so a crash while saving never leaves a half-written project.
+#[tauri::command]
+fn write_project(path: String, contents: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !is_project(p) {
+        return Err("Projects are saved as .brnvproj files.".into());
+    }
+    let tmp = p.with_extension("brnvproj.tmp");
+    std::fs::write(&tmp, contents.as_bytes()).map_err(|e| format!("Could not save the project: {e}"))?;
+    std::fs::rename(&tmp, p).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not save the project: {e}")
+    })
+}
+
+/// Where the project is autosaved when it has not been saved to a file yet.
+#[tauri::command]
+fn autosave_path(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join(format!("autosave.{PROJECT_EXTENSION}")).to_string_lossy().to_string())
+}
+
+/// A project file the app was started with (double-click / "Open with").
+#[tauri::command]
+fn startup_project() -> Option<String> {
+    std::env::args().skip(1).find(|a| {
+        let p = std::path::Path::new(a);
+        is_project(p) && p.is_file()
+    })
+}
+
+/// How a command line should start this app: the Store alias when installed
+/// from the Microsoft Store (its folder can't be run directly), else this exe.
+#[tauri::command]
+fn cli_executable() -> String {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    if exe.is_empty() || exe.to_ascii_lowercase().contains("\\windowsapps\\") {
+        "BRNVLooper.exe".into()
+    } else {
+        exe
+    }
+}
+
+/// The audio files a command's --input names (folders are read in name order).
+#[tauri::command]
+fn collect_audio_inputs(paths: Vec<String>) -> Result<Vec<String>, String> {
+    cli::collect_inputs(&paths)
 }
 
 /// File paths on the clipboard: files copied in File Explorer (CF_HDROP), or
@@ -102,6 +173,12 @@ pub fn run() {
             jobs::render_pcm,
             clipboard_paths,
             jobs::cancel_preview,
+            read_project,
+            write_project,
+            autosave_path,
+            startup_project,
+            cli_executable,
+            collect_audio_inputs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BRNV Audio Looper");

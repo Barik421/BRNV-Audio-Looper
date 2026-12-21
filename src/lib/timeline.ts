@@ -132,6 +132,36 @@ export function rippleMove(tl: Timeline, id: string, start: number, lane: number
   };
 }
 
+/**
+ * Moves the clip at position `from` (in time order) to position `to`, like
+ * reordering a playlist. Each position keeps its lane and its gap or overlap
+ * with the clip before it, so the mix keeps its shape; the clips themselves
+ * (with their own fades) change places. Overlaps never exceed half of either clip.
+ */
+export function reorderClips(tl: Timeline, from: number, to: number): Timeline {
+  const sorted = [...tl.clips].sort((a, b) => a.start - b.start || a.lane - b.lane);
+  if (from === to || from < 0 || to < 0 || from >= sorted.length || to >= sorted.length) return tl;
+  const slots = sorted.map((c, i) => ({ lane: c.lane, gap: i === 0 ? c.start : c.start - clipEnd(sorted[i - 1]) }));
+  const order = sorted.slice();
+  const [moved] = order.splice(from, 1);
+  order.splice(to, 0, moved);
+  const clips: Clip[] = [];
+  let prevEnd = 0;
+  order.forEach((c, i) => {
+    let start: number;
+    if (i === 0) start = slots[0].gap;
+    else {
+      const prev = clips[i - 1];
+      const gap = slots[i].gap;
+      start = gap >= 0 ? prevEnd + gap : prevEnd - Math.min(-gap, prev.duration / 2, c.duration / 2);
+    }
+    start = Math.max(0, start);
+    clips.push({ ...c, start, lane: slots[i].lane });
+    prevEnd = start + c.duration;
+  });
+  return { ...tl, clips };
+}
+
 export function moveClip(tl: Timeline, id: string, start: number, lane: number): Timeline {
   return { ...tl, clips: tl.clips.map((c) => (c.id === id ? { ...c, start: Math.max(0, start), lane: Math.max(0, Math.min(tl.lanes - 1, lane)) } : c)) };
 }

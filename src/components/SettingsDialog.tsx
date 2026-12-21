@@ -4,7 +4,7 @@ import { LANGS, LANGUAGE_NAMES, systemLanguage, useI18n, type LanguageSetting } 
 import type { EngineStatus } from "../lib/types";
 import type { Settings } from "../state/useSettings";
 import { AppIcon } from "./AppIcon";
-import { Button, Field, Segmented } from "./ui";
+import { Button, Field, Segmented, Switch } from "./ui";
 
 interface Props {
   open: boolean;
@@ -65,6 +65,19 @@ export function SettingsDialog({ open, onClose, settings, update, onReset, engin
             ]}
           />
         </Field>
+
+        <div className="field">
+          <div className="field__label field__label--split">
+            <span>{t("set.autosave")}</span>
+            <Switch label={t("set.autosave")} checked={settings.autosave} onChange={(v) => update("autosave", v)} />
+          </div>
+          <div className="field__hint">{t("set.autosaveHint")}</div>
+          <div className="field__label field__label--split" style={{ marginTop: 10 }}>
+            <span>{t("set.reopenLast")}</span>
+            <Switch label={t("set.reopenLast")} checked={settings.reopenLast} onChange={(v) => update("reopenLast", v)} />
+          </div>
+          <div className="field__hint">{t("set.reopenLastHint")}</div>
+        </div>
 
         <div className="field">
           <div className="field__label">{t("set.engine")}</div>
